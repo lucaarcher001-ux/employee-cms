@@ -2384,12 +2384,7 @@ let currentSelectedProfileId = null;
 async function openEmployeeProfileModal(employeeId) {
   currentSelectedProfileId = employeeId;
   
-  // Resolve active Supabase client instance safely
-  const db = (typeof supabase !== 'undefined' && supabase.from) 
-    ? supabase 
-    : (typeof _supabase !== 'undefined' && _supabase.from) 
-      ? _supabase 
-      : window.supabaseClient || window.supabase;
+  const db = supabaseClient;
 
   if (!db || typeof db.from !== 'function') {
     console.error('Supabase client is not properly initialized.');
@@ -2488,11 +2483,7 @@ async function loadEmployeeAttendanceTab() {
   
   if (!currentSelectedProfileId || !monthPicker || !gridContainer) return;
 
-  const db = (typeof supabase !== 'undefined' && supabase.from) 
-    ? supabase 
-    : (typeof _supabase !== 'undefined' && _supabase.from) 
-      ? _supabase 
-      : window.supabaseClient || window.supabase;
+  const db = supabaseClient;
   
   const selectedMonth = monthPicker.value;
   gridContainer.innerHTML = '<div style="grid-column: span 7; text-align: center; padding: 20px; color: #64748b;">Loading attendance records...</div>';
