@@ -1949,7 +1949,8 @@ async function openEmployeeCalendar(userId, employeeName, targetMonth = '2026-08
       }
 
       (rawPunches || []).forEach(punch => {
-        if (punch.punch_type !== 'IN' && punch.punch_type !== 'OUT') return;
+        const punchType = String(punch.punch_type || '').toUpperCase();
+        if (punchType !== 'IN' && punchType !== 'OUT') return;
 
         const shiftDate = getPktShiftDate(punch.punch_time);
         if (!shiftDate) return;
@@ -1958,9 +1959,9 @@ async function openEmployeeCalendar(userId, employeeName, targetMonth = '2026-08
           rawPunchesByDate[shiftDate] = { inTime: null, outTime: null };
         }
 
-        if (punch.punch_type === 'IN' && !rawPunchesByDate[shiftDate].inTime) {
+        if (punchType === 'IN' && !rawPunchesByDate[shiftDate].inTime) {
           rawPunchesByDate[shiftDate].inTime = punch.punch_time;
-        } else if (punch.punch_type === 'OUT') {
+        } else if (punchType === 'OUT') {
           rawPunchesByDate[shiftDate].outTime = punch.punch_time;
         }
       });
@@ -2014,7 +2015,9 @@ async function openEmployeeCalendar(userId, employeeName, targetMonth = '2026-08
         'Punch synced; attendance summary is pending processing.'
       ].join('\n');
     } else if (record) {
-      titleHover = `Date: ${dayStr}\nIn: ${formatPktClockTime(record.in_time)}\nOut: ${formatPktClockTime(record.out_time)}\nStatus: ${record.status.toUpperCase()}`;
+      const inTime = syncedPunch?.inTime || record.in_time;
+      const outTime = syncedPunch?.outTime || record.out_time;
+      titleHover = `Date: ${dayStr}\nIn: ${formatPktClockTime(inTime)}\nOut: ${formatPktClockTime(outTime)}\nStatus: ${record.status.toUpperCase()}`;
       if (record.status === 'present') {
         dotColor = '#34d399'; bgColor = 'rgba(52, 211, 153, 0.1)'; label = 'Present';
       } else if (record.status === 'late') {
