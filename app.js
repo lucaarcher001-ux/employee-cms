@@ -138,6 +138,10 @@ async function handleLogout() {
     supabaseClient.removeChannel(candidateChatRealtimeChannel);
     candidateChatRealtimeChannel = null;
   }
+  if (candidateRefreshTimer) {
+    clearInterval(candidateRefreshTimer);
+    candidateRefreshTimer = null;
+  }
   candidateChatId = null;
 
   await supabaseClient.auth.signOut();
@@ -173,6 +177,9 @@ function switchPortal(portalId) {
     document.getElementById('tab-recruitment')?.classList.add('active');
     setupRecruitmentRealtimeSync();
     loadCandidatesData();
+    if (document.getElementById('recruitment-meta-view')?.style.display === 'block') {
+      loadMetaAdsLeads();
+    }
   } else if (portalId === 'directory') {
     document.getElementById('directory-portal').style.display = 'block';
     document.getElementById('tab-directory')?.classList.add('active');
@@ -180,7 +187,8 @@ function switchPortal(portalId) {
   }
 }
 
-let rawDirectoryEmployees = []; // Global memory store for instant local search/filtering
+let rawDirectoryEmployees = [];
+let directoryEmploymentStatus = 'current';
 
 async function loadEmployeeDirectoryData() {
   const gridView = document.getElementById('directory-grid-view');
@@ -191,12 +199,13 @@ async function loadEmployeeDirectoryData() {
   try {
     const { data: profiles, error } = await supabaseClient
       .from('profiles')
-      .select('id, full_name, email, role, avatar_url, phone, mobile_number')
+      .select('id, full_name, email, role, avatar_url, phone, mobile_number, employment_status')
       .order('full_name', { ascending: true });
 
     if (error) throw error;
 
     rawDirectoryEmployees = profiles || [];
+    updateEmployeeDirectoryCounts();
     renderEmployeeDirectory(rawDirectoryEmployees);
 
   } catch (err) {
@@ -215,12 +224,14 @@ function renderEmployeeDirectory(employees) {
   tableBody.innerHTML = '';
 
   if (employees.length === 0) {
-    gridView.innerHTML = '<p style="color: #94a3b8; grid-column: 1/-1; text-align: center;">No matching employees found.</p>';
-    tableBody.innerHTML = '<tr><td colspan="4" style="text-align: center; color: #94a3b8; padding: 1rem;">No matching employees found.</td></tr>';
+    const emptyMessage = `No matching ${directoryEmploymentStatus} employees found.`;
+    gridView.innerHTML = `<p style="color: #94a3b8; grid-column: 1/-1; text-align: center;">${emptyMessage}</p>`;
+    tableBody.innerHTML = `<tr><td colspan="5" style="text-align: center; color: #94a3b8; padding: 1rem;">${emptyMessage}</td></tr>`;
     return;
   }
 
   const defaultAvatar = "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='80' height='80' viewBox='0 0 24 24' fill='%23cbd5e1'><path d='M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 3c1.66 0 3 1.34 3 3s-1.34 3-3 3-3-1.34-3-3 1.34-3 3-3zm0 14.2c-2.5 0-4.71-1.28-6-3.22.03-1.99 4-3.08 6-3.08 1.99 0 5.97 1.09 6 3.08-1.29 1.94-3.5 3.22-6 3.22z'/></svg>";
+  const canManageEmployees = currentUser && ['hr', 'admin'].includes(currentUser.role);
 
   employees.forEach(emp => {
     const cleanName = escapeHtml(emp.full_name || 'Unnamed Staff');
@@ -228,6 +239,12 @@ function renderEmployeeDirectory(employees) {
     const cleanPhone = escapeHtml(emp.mobile_number || emp.phone || 'No phone recorded');
     const displayRole = roleLabel(emp.role);
     const avatar = emp.avatar_url ? `${emp.avatar_url}?t=${Date.now()}` : defaultAvatar;
+    const nextStatus = emp.employment_status === 'current' ? 'former' : 'current';
+    const employmentLabel = emp.employment_status === 'former' ? 'Former Employee' : 'Current Employee';
+    const employmentAction = nextStatus === 'former' ? 'Mark as Former' : 'Restore to Current';
+    const employmentActionButton = canManageEmployees
+      ? `<button class="btn-secondary" onclick="updateEmployeeEmploymentStatus('${escapeHtml(emp.id)}', '${nextStatus}')">${employmentAction}</button>`
+      : '';
 
     // 1. Grid Card Item
     const card = document.createElement('div');
@@ -236,11 +253,11 @@ function renderEmployeeDirectory(employees) {
       <img src="${avatar}" style="width: 72px; height: 72px; border-radius: 50%; object-fit: cover; border: 2px solid #cbd5e1; margin-bottom: 0.75rem;" alt="${cleanName}">
       <h3 style="margin: 0; font-size: 1rem; color: #0f172a;">${cleanName}</h3>
       <span class="badge assigned" style="margin: 0.4rem 0 0.75rem 0;">${displayRole}</span>
+      <span class="directory-employment-status ${emp.employment_status}">${employmentLabel}</span>
       <p style="margin: 0; font-size: 0.825rem; color: #64748b; word-break: break-all;">${cleanEmail}</p>
       <p style="margin: 0.25rem 0 1rem 0; font-size: 0.8rem; color: #94a3b8;">${cleanPhone}</p>
-     <button class="btn-secondary" onclick="openPersonalInfoModal('${emp.id}')">
-  View Profile
-</button>
+      <button class="btn-secondary" onclick="openPersonalInfoModal('${escapeHtml(emp.id)}')">View Profile</button>
+      ${employmentActionButton}
     `;
     gridView.appendChild(card);
 
@@ -254,12 +271,71 @@ function renderEmployeeDirectory(employees) {
       </td>
       <td style="padding: 10px 12px; color: #475569;">${cleanEmail}</td>
       <td style="padding: 10px 12px;"><span class="badge assigned">${displayRole}</span></td>
-      <td style="padding: 10px 12px; text-align: right;">
-        <button class="btn-secondary" style="padding: 0.3rem 0.6rem; font-size: 0.75rem;" onclick="openEmployeeCalendar('${emp.id}', '${cleanName.replace(/'/g, "\\'")}')">Inspect Logs</button>
+      <td style="padding: 10px 12px;"><span class="directory-employment-status ${emp.employment_status}">${employmentLabel}</span></td>
+      <td style="padding: 10px 12px; text-align: right; white-space: nowrap;">
+        <button class="btn-secondary" style="padding: 0.3rem 0.6rem; font-size: 0.75rem;" onclick="openEmployeeCalendar('${escapeHtml(emp.id)}', '${cleanName.replace(/'/g, "\\'")}')">Inspect Logs</button>
+        ${employmentActionButton}
       </td>
     `;
     tableBody.appendChild(row);
   });
+}
+
+function updateEmployeeDirectoryCounts() {
+  const currentCount = rawDirectoryEmployees.filter(emp => emp.employment_status === 'current').length;
+  const formerCount = rawDirectoryEmployees.filter(emp => emp.employment_status === 'former').length;
+  const currentCountElement = document.getElementById('directory-current-count');
+  const formerCountElement = document.getElementById('directory-former-count');
+
+  if (currentCountElement) currentCountElement.textContent = currentCount;
+  if (formerCountElement) formerCountElement.textContent = formerCount;
+}
+
+function setEmployeeDirectoryStatus(status) {
+  if (status !== 'current' && status !== 'former') return;
+
+  directoryEmploymentStatus = status;
+  document.getElementById('directory-current-tab')?.classList.toggle('active', status === 'current');
+  document.getElementById('directory-former-tab')?.classList.toggle('active', status === 'former');
+  document.getElementById('directory-current-tab')?.setAttribute('aria-selected', String(status === 'current'));
+  document.getElementById('directory-former-tab')?.setAttribute('aria-selected', String(status === 'former'));
+  filterEmployeeDirectory();
+}
+
+async function updateEmployeeEmploymentStatus(employeeId, status) {
+  if (!currentUser || !['hr', 'admin'].includes(currentUser.role)) {
+    alert('Only HR managers and admins can update employment status.');
+    return;
+  }
+  if (status !== 'current' && status !== 'former') {
+    alert('Invalid employment status.');
+    return;
+  }
+
+  const employee = rawDirectoryEmployees.find(emp => emp.id === employeeId);
+  if (!employee) {
+    alert('Employee record could not be found. Refresh the directory and try again.');
+    return;
+  }
+  if (status === 'former' && !confirm(`Move ${employee.full_name || employee.email} to Former Employees? This keeps their profile and does not change CMS login access.`)) {
+    return;
+  }
+
+  try {
+    const { error } = await supabaseClient
+      .from('profiles')
+      .update({ employment_status: status })
+      .eq('id', employeeId);
+
+    if (error) throw error;
+
+    employee.employment_status = status;
+    updateEmployeeDirectoryCounts();
+    filterEmployeeDirectory();
+  } catch (err) {
+    console.error('Employment status update failed:', err);
+    alert(`Could not update employment status: ${err.message || 'Unknown error'}`);
+  }
 }
 
 function filterEmployeeDirectory() {
@@ -270,8 +346,9 @@ function filterEmployeeDirectory() {
     const matchesSearch = (emp.full_name || '').toLowerCase().includes(searchTerm) ||
       (emp.email || '').toLowerCase().includes(searchTerm);
     const matchesRole = selectedRole === 'all' || emp.role === selectedRole;
+    const matchesEmploymentStatus = emp.employment_status === directoryEmploymentStatus;
 
-    return matchesSearch && matchesRole;
+    return matchesSearch && matchesRole && matchesEmploymentStatus;
   });
 
   renderEmployeeDirectory(filtered);
@@ -1002,12 +1079,28 @@ async function savePersonalProfile(e) {
       updatePayload.is_locked = true; // Lock profile after self-save
     }
 
-    const { error: profErr } = await supabaseClient
-      .from('profiles')
-      .update(updatePayload)
-      .eq('id', targetId);
+    if (isViewingOther) {
+      const { data, error: profErr } = await supabaseClient
+        .from('profiles')
+        .update(updatePayload)
+        .eq('id', targetId)
+        .select('id')
+        .maybeSingle();
 
-    if (profErr) throw profErr;
+      if (profErr) throw profErr;
+      if (!data) throw new Error('Profile was not updated. Check your access and try again.');
+    } else {
+      const { error: profErr } = await supabaseClient.rpc('save_own_profile', {
+        p_full_name: updatePayload.full_name,
+        p_phone: updatePayload.phone,
+        p_mobile_number: updatePayload.mobile_number,
+        p_address: updatePayload.address,
+        p_date_of_birth: updatePayload.date_of_birth,
+        p_avatar_url: avatarUrl || null
+      });
+
+      if (profErr) throw profErr;
+    }
 
     if (!isViewingOther) {
       // Update local currentUser object
@@ -1935,8 +2028,8 @@ async function openEmployeeCalendar(userId, employeeName, targetMonth = '2026-08
 
     container.innerHTML += `
       <div class="calendar-day-box" style="background: ${bgColor};" title="${titleHover}">
-        <span style="font-weight: 600; color: #f1f5f9;">${day}</span>
-        <span style="font-size: 0.65rem; color: #94a3b8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%;">${isSunday ? label : (record || showSyncedPunch ? label : 'Off')}</span>
+        <span class="calendar-day-number" style="font-weight: 600;">${day}</span>
+        <span class="calendar-day-label" style="font-size: 0.65rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%;">${isSunday ? label : (record || showSyncedPunch ? label : 'Off')}</span>
         <div class="day-status-dot" style="background: ${dotColor};"></div>
       </div>
     `;
@@ -2404,12 +2497,20 @@ async function loadEmployeeAttendanceTab() {
   const selectedMonth = monthPicker.value;
   gridContainer.innerHTML = '<div style="grid-column: span 7; text-align: center; padding: 20px; color: #64748b;">Loading attendance records...</div>';
 
-  const { data: records, error } = await db
-    .from('attendance')
-    .select('*')
-    .eq('user_id', currentSelectedProfileId)
-    .gte('shift_date', `${selectedMonth}-01`)
-    .lte('shift_date', `${selectedMonth}-31`);
+  const [attendanceResponse, profileResponse] = await Promise.all([
+    db
+      .from('attendance')
+      .select('*')
+      .eq('user_id', currentSelectedProfileId)
+      .gte('shift_date', `${selectedMonth}-01`)
+      .lte('shift_date', `${selectedMonth}-31`),
+    db
+      .from('profiles')
+      .select('zk_user_id')
+      .eq('id', currentSelectedProfileId)
+      .maybeSingle()
+  ]);
+  const { data: records, error } = attendanceResponse;
 
   if (error) {
     console.error('Error fetching attendance:', error);
@@ -2417,17 +2518,84 @@ async function loadEmployeeAttendanceTab() {
     return;
   }
 
+  const recordsByDate = {};
+  (records || []).forEach(record => {
+    recordsByDate[record.shift_date] = record;
+  });
+
+  const punchesByDate = {};
+  const { data: profile, error: profileError } = profileResponse;
+  if (profileError) {
+    console.error('Error fetching employee ZKBio mapping:', profileError);
+    gridContainer.innerHTML = '<div style="grid-column: span 7; text-align: center; color: red;">Failed to load attendance punches.</div>';
+    return;
+  }
+
+  if (profile?.zk_user_id) {
+    const [year, month] = selectedMonth.split('-').map(Number);
+    const monthStart = new Date(Date.UTC(year, month - 1, 1) - 5 * 60 * 60 * 1000).toISOString();
+    const monthEnd = new Date(Date.UTC(year, month, 1) + 5 * 60 * 60 * 1000).toISOString();
+    const { data: punches, error: punchError } = await db
+      .from('raw_attendance_logs')
+      .select('punch_time, punch_type')
+      .eq('zk_user_id', String(profile.zk_user_id))
+      .gte('punch_time', monthStart)
+      .lt('punch_time', monthEnd)
+      .order('punch_time', { ascending: true });
+
+    if (punchError) {
+      console.error('Error fetching attendance punches:', punchError);
+      gridContainer.innerHTML = '<div style="grid-column: span 7; text-align: center; color: red;">Failed to load attendance punches.</div>';
+      return;
+    }
+
+    (punches || []).forEach(punch => {
+      const punchType = String(punch.punch_type || '').toUpperCase();
+      if (punchType !== 'IN' && punchType !== 'OUT') return;
+
+      const shiftDate = getPktShiftDate(punch.punch_time);
+      if (!shiftDate) return;
+
+      if (!punchesByDate[shiftDate]) {
+        punchesByDate[shiftDate] = { inTime: null, outTime: null };
+      }
+
+      if (punchType === 'IN' && !punchesByDate[shiftDate].inTime) {
+        punchesByDate[shiftDate].inTime = punch.punch_time;
+      } else if (punchType === 'OUT') {
+        punchesByDate[shiftDate].outTime = punch.punch_time;
+      }
+    });
+  }
+
+  const attendanceDates = [...new Set([
+    ...Object.keys(recordsByDate),
+    ...Object.keys(punchesByDate)
+  ])].sort();
+
   let html = '';
-  if (!records || records.length === 0) {
+  if (attendanceDates.length === 0) {
     html = '<div style="grid-column: span 7; text-align: center; padding: 20px; color: #64748b;">No attendance records found for this month.</div>';
   } else {
-    records.forEach(rec => {
-      const statusColor = rec.status === 'present' ? '#16a34a' : (rec.status === 'late' ? '#d97706' : '#dc2626');
+    attendanceDates.forEach(shiftDate => {
+      const record = recordsByDate[shiftDate];
+      const punches = punchesByDate[shiftDate];
+      const status = record?.status || (punches ? 'punch_synced' : 'off');
+      const statusColor = status === 'present'
+        ? '#16a34a'
+        : (status === 'late' ? '#d97706' : status === 'punch_synced' ? '#0284c7' : '#dc2626');
+      const inTime = punches?.inTime || record?.in_time;
+      const outTime = punches?.outTime || record?.out_time;
+
       html += `
         <div style="border: 1px solid #e2e8f0; padding: 8px; border-radius: 6px; text-align: center; font-size: 0.8rem; background: #ffffff;">
-          <div style="font-weight: bold; color: #0f172a;">${rec.shift_date}</div>
+          <div style="font-weight: bold; color: #0f172a;">${escapeHtml(shiftDate)}</div>
           <div style="margin-top: 4px; font-weight: 600; color: ${statusColor};">
-            ${(rec.status || 'OFF').toUpperCase()}
+            ${escapeHtml(status.toUpperCase())}
+          </div>
+          <div style="margin-top: 6px; color: #475569; line-height: 1.5;">
+            <div>IN: ${escapeHtml(formatPktClockTime(inTime))}</div>
+            <div>OUT: ${escapeHtml(formatPktClockTime(outTime))}</div>
           </div>
         </div>
       `;
@@ -2446,8 +2614,13 @@ async function loadEmployeeAttendanceTab() {
 const CANDIDATE_STATUSES = ['new', 'shortlisted', 'interview', 'rescheduled', 'hired', 'rejected'];
 const CANDIDATE_ROLES = ['Sales', 'Account Manager', 'Designer', 'Developer', 'HR'];
 const CANDIDATE_BUCKET = 'candidate-cvs';
+const META_ADS_PAGE_SIZE = 100;
 
 let rawCandidates = []; // Global memory store for instant local search/filtering
+let rawMetaAdsLeads = [];
+let metaAdsLeadsOffset = 0;
+let metaAdsLeadsHasMore = false;
+let metaAdsLeadsLoading = false;
 let candidateEditTargetId = null;
 let candidateChatId = null;
 let candidateChatLoadToken = 0;
@@ -2465,13 +2638,34 @@ let recruitmentVisibilityListenerInstalled = false;
 let candidateNextCursor = null;
 let candidateHasMore = false;
 let candidatePageLoading = false;
+let candidateRefreshInFlight = false;
+let candidateRefreshTimer = null;
 
 const CANDIDATE_PAGE_SIZE = 50;
+const CANDIDATE_REFRESH_MS = 30000;
+const CANDIDATE_RECENT_CHAT_SCAN_SIZE = 200;
 const CANDIDATE_CHAT_PAGE_SIZE = 100;
 const CANDIDATE_CHAT_POLL_MS = 5000;
 
 function isRecruitmentUser() {
   return !!currentUser && (currentUser.role === 'hr' || currentUser.role === 'admin');
+}
+
+function switchRecruitmentSource(source) {
+  if (!isRecruitmentUser() || !['whatsapp', 'meta'].includes(source)) return;
+
+  const isMeta = source === 'meta';
+  document.getElementById('recruitment-whatsapp-view').style.display = isMeta ? 'none' : 'block';
+  document.getElementById('recruitment-meta-view').style.display = isMeta ? 'block' : 'none';
+
+  const whatsappTab = document.getElementById('recruitment-whatsapp-tab');
+  const metaTab = document.getElementById('recruitment-meta-tab');
+  whatsappTab.classList.toggle('active', !isMeta);
+  metaTab.classList.toggle('active', isMeta);
+  whatsappTab.setAttribute('aria-selected', String(!isMeta));
+  metaTab.setAttribute('aria-selected', String(isMeta));
+
+  if (isMeta) loadMetaAdsLeads();
 }
 
 function showCandidatesMessage(text, type) {
@@ -2490,11 +2684,22 @@ function showCandidatesMessage(text, type) {
 function setupRecruitmentRealtimeSync() {
   if (!isRecruitmentUser() || recruitmentRealtimeChannel) return;
 
+  if (!candidateRefreshTimer) {
+    candidateRefreshTimer = setInterval(() => {
+      refreshCandidatesData().catch(error => {
+        console.error('Could not refresh recruitment candidates:', error);
+        showCandidatesMessage(`Could not refresh candidates: ${error.message || 'Unknown error'}`, 'error');
+      });
+    }, CANDIDATE_REFRESH_MS);
+  }
+
   if (!recruitmentVisibilityListenerInstalled) {
     document.addEventListener('visibilitychange', () => {
       if (document.hidden || !isRecruitmentUser()) return;
       const portal = document.getElementById('recruitment-portal');
-      if (portal && portal.style.display !== 'none') loadCandidatesData();
+      if (portal && portal.style.display !== 'none') {
+        loadCandidatesData();
+      }
       if (candidateChatId && candidateChatInitialLoadComplete) {
         syncCandidateChatAfterReconnect(candidateChatId).catch(error => {
           console.error('Could not sync chat after returning to the tab:', error);
@@ -2510,7 +2715,10 @@ function setupRecruitmentRealtimeSync() {
     .on('postgres_changes', { event: '*', schema: 'public', table: 'candidates' }, handleCandidateRealtimeChange)
     .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'candidate_messages' }, (payload) => {
       if (!isRecruitmentUser() || !payload.new?.candidate_id) return;
-      updateCandidateMessagePreview(payload.new);
+      updateCandidateMessagePreview(payload.new).catch(error => {
+        console.error('Could not update candidate chat preview:', error);
+        showCandidatesMessage(`Could not update chat preview: ${error.message || 'Unknown error'}`, 'error');
+      });
     })
     .subscribe((status) => {
       if (status === 'SUBSCRIBED') {
@@ -2539,6 +2747,7 @@ function handleCandidateRealtimeChange(payload) {
     if (index === -1) return;
 
     const updatedCandidate = { ...rawCandidates[index], ...payload.new };
+    updatedCandidate.cv_storage_bucket = updatedCandidate.cv_storage_path ? CANDIDATE_BUCKET : null;
     updatedCandidate.last_message_preview = rawCandidates[index].last_message_preview || '';
     rawCandidates.splice(index, 1);
     rawCandidates.unshift(updatedCandidate);
@@ -2606,6 +2815,238 @@ function formatCandidateDate(raw) {
   });
 }
 
+function showMetaAdsMessage(text, type) {
+  const box = document.getElementById('meta-leads-message');
+  if (!box) return;
+  box.textContent = text;
+  box.className = `meta-leads-message ${type}`;
+  box.style.display = 'block';
+}
+
+async function loadMetaAdsLeads(loadMore) {
+  const tbody = document.getElementById('meta-leads-table-body');
+  if (!tbody || metaAdsLeadsLoading) return;
+
+  if (!isRecruitmentUser()) {
+    tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; color: #ef4444;">You do not have access to Meta leads.</td></tr>';
+    return;
+  }
+
+  const append = loadMore === true;
+  if (append && !metaAdsLeadsHasMore) return;
+
+  metaAdsLeadsLoading = true;
+  const loadMoreButton = document.getElementById('meta-leads-load-more');
+  if (loadMoreButton) loadMoreButton.disabled = true;
+  if (!append) {
+    metaAdsLeadsOffset = 0;
+    rawMetaAdsLeads = [];
+    tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; color: var(--text-muted);">Loading Meta leads...</td></tr>';
+  }
+
+  try {
+    const start = append ? metaAdsLeadsOffset : 0;
+    const { data, error } = await supabaseClient
+      .from('meta_ads_leads')
+      .select('lead_id, page_id, form_id, ad_id, adset_id, campaign_id, full_name, email, phone_number, role_applied, submitted_at, extra_fields, status, received_at')
+      .order('received_at', { ascending: false })
+      .order('lead_id', { ascending: false })
+      .range(start, start + META_ADS_PAGE_SIZE - 1);
+
+    if (error) throw error;
+
+    const page = data || [];
+    if (append) {
+      const existingIds = new Set(rawMetaAdsLeads.map(lead => lead.lead_id));
+      rawMetaAdsLeads.push(...page.filter(lead => !existingIds.has(lead.lead_id)));
+    } else {
+      rawMetaAdsLeads = page;
+    }
+    metaAdsLeadsOffset = start + page.length;
+    metaAdsLeadsHasMore = page.length === META_ADS_PAGE_SIZE;
+    document.getElementById('meta-leads-message').style.display = 'none';
+    filterMetaAdsLeads();
+  } catch (error) {
+    console.error('Meta leads fetch error:', error);
+    if (!append) rawMetaAdsLeads = [];
+    tbody.innerHTML = `<tr><td colspan="6" style="color: var(--accent-red); text-align: center;">Failed to load Meta leads: ${escapeHtml(String(error.message || 'Unknown error'))}</td></tr>`;
+    document.getElementById('meta-leads-count').textContent = '';
+    document.getElementById('meta-leads-load-more').style.display = 'none';
+  } finally {
+    metaAdsLeadsLoading = false;
+    if (loadMoreButton) loadMoreButton.disabled = false;
+  }
+}
+
+function filterMetaAdsLeads() {
+  const tbody = document.getElementById('meta-leads-table-body');
+  if (!tbody) return;
+
+  const search = (document.getElementById('meta-leads-search')?.value || '').trim().toLowerCase();
+  const statusFilter = document.getElementById('meta-leads-status-filter')?.value || 'all';
+  const searchDigits = search.replace(/\D/g, '');
+  const filtered = rawMetaAdsLeads.filter(lead => {
+    const searchable = [
+      lead.full_name,
+      lead.email,
+      lead.phone_number,
+      lead.role_applied,
+      lead.lead_id,
+      lead.form_id,
+      lead.ad_id,
+      lead.adset_id,
+      lead.campaign_id,
+      lead.page_id,
+      JSON.stringify(getMetaLeadExtraFields(lead)),
+    ].map(value => String(value || '').toLowerCase());
+    const matchesText = !search ||
+      searchable.some(value => value.includes(search)) ||
+      (searchDigits && String(lead.phone_number || '').includes(searchDigits));
+    const matchesStatus = statusFilter === 'all' || (lead.status || 'new') === statusFilter;
+    return matchesText && matchesStatus;
+  });
+
+  document.getElementById('meta-leads-count').textContent =
+    `Showing ${filtered.length} of ${rawMetaAdsLeads.length} loaded lead${rawMetaAdsLeads.length === 1 ? '' : 's'}.`;
+  const loadMoreButton = document.getElementById('meta-leads-load-more');
+  loadMoreButton.style.display = metaAdsLeadsHasMore ? 'inline-block' : 'none';
+
+  tbody.innerHTML = '';
+  if (!filtered.length) {
+    const message = rawMetaAdsLeads.length
+      ? 'No Meta leads match your search or status filter.'
+      : 'No Meta leads have been received yet.';
+    tbody.innerHTML = `<tr><td colspan="6" style="text-align:center; color: var(--text-muted);">${message}</td></tr>`;
+    return;
+  }
+
+  filtered.forEach(lead => tbody.appendChild(createMetaAdsLeadRow(lead)));
+}
+
+function createMetaAdsLeadRow(lead) {
+  const name = String(lead.full_name || 'Unnamed applicant');
+  const email = String(lead.email || '');
+  const phone = String(lead.phone_number || '');
+  const whatsappUrl = getMetaLeadWhatsAppUrl(phone);
+  const phoneContent = phone
+    ? (whatsappUrl
+      ? `<a class="meta-lead-phone-link" href="${escapeHtml(whatsappUrl)}" target="_blank" rel="noopener noreferrer" aria-label="Open WhatsApp chat with ${escapeHtml(name)}">${escapeHtml(phone)}</a>`
+      : escapeHtml(phone))
+    : '--';
+  const role = String(lead.role_applied || '');
+  const currentStatus = CANDIDATE_STATUSES.includes(lead.status) ? lead.status : 'new';
+  const extraFields = getMetaLeadExtraFields(lead);
+  const formName = extraFields.form_name || lead.form_id;
+  const adName = extraFields.ad_name || lead.ad_id;
+  const campaignName = extraFields.campaign_name || lead.campaign_id;
+  const sourceDetails = [
+    formName ? `Form: ${formName}` : '',
+    adName ? `Ad: ${adName}` : '',
+    campaignName ? `Campaign: ${campaignName}` : '',
+    extraFields.platform ? `Platform: ${extraFields.platform}` : '',
+  ].filter(Boolean).map(value => `<div>${escapeHtml(String(value))}</div>`).join('');
+  const formDetails = Object.entries(extraFields)
+    .filter(([, value]) => value !== null && value !== undefined && String(value).trim() !== '');
+  const answerEntries = formDetails
+    .map(([key, value]) => {
+      const answer = Array.isArray(value)
+        ? value.join(', ')
+        : (typeof value === 'object' ? JSON.stringify(value) : String(value));
+      return `<div class="meta-lead-answer"><dt>${escapeHtml(formatMetaLeadFieldLabel(key))}</dt><dd>${escapeHtml(answer)}</dd></div>`;
+    }).join('');
+  const answerDetails = answerEntries
+    ? `<details class="meta-lead-answer-details"><summary>View ${formDetails.length} form details</summary><dl>${answerEntries}</dl></details>`
+    : '';
+  const row = document.createElement('tr');
+  row.innerHTML = `
+    <td><strong>${escapeHtml(name)}</strong>${email ? `<div class="meta-lead-secondary">${escapeHtml(email)}</div>` : ''}${answerDetails}</td>
+    <td>${phoneContent}</td>
+    <td>${escapeHtml(role || '--')}</td>
+    <td class="meta-lead-source-details">${sourceDetails || '--'}</td>
+    <td style="white-space: nowrap;">${escapeHtml(formatCandidateDate(lead.submitted_at || lead.received_at))}</td>
+    <td><select class="form-select candidate-status-select status-${currentStatus}" aria-label="Status for ${escapeHtml(name)}"></select></td>
+  `;
+
+  const statusSelect = row.querySelector('select');
+  CANDIDATE_STATUSES.forEach(status => {
+    const option = document.createElement('option');
+    option.value = status;
+    option.textContent = status.toUpperCase();
+    option.selected = status === currentStatus;
+    statusSelect.appendChild(option);
+  });
+  statusSelect.addEventListener('change', () => updateMetaAdsLeadStatus(lead.lead_id, statusSelect));
+  return row;
+}
+
+function getMetaLeadWhatsAppUrl(phoneNumber) {
+  let digits = String(phoneNumber || '').replace(/\D/g, '');
+  if (!digits) return '';
+
+  if (digits.startsWith('00')) {
+    digits = digits.slice(2);
+  } else if (/^03\d{9}$/.test(digits)) {
+    digits = `92${digits.slice(1)}`;
+  }
+
+  if (digits.startsWith('0') || digits.length < 8 || digits.length > 15) return '';
+  return `https://wa.me/${digits}`;
+}
+
+function getMetaLeadExtraFields(lead) {
+  const value = lead?.extra_fields;
+  if (value && typeof value === 'object' && !Array.isArray(value)) return value;
+  if (typeof value === 'string' && value.trim()) {
+    try {
+      const parsed = JSON.parse(value);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+    } catch (error) {
+      console.error(`Could not parse extra fields for Meta lead ${lead.lead_id}:`, error);
+    }
+  }
+  return {};
+}
+
+function formatMetaLeadFieldLabel(fieldName) {
+  const label = String(fieldName)
+    .replace(/^q(\d+)[._-]*/i, 'Q$1. ')
+    .replace(/_/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return label
+    .replace(/^(Q\d+\.\s*)([a-z])/, (_, prefix, character) => prefix + character.toUpperCase())
+    .replace(/^[a-z]/, character => character.toUpperCase());
+}
+
+async function updateMetaAdsLeadStatus(leadId, selectElement) {
+  const lead = rawMetaAdsLeads.find(item => item.lead_id === leadId);
+  const previousStatus = lead?.status || 'new';
+  const newStatus = selectElement.value;
+  if (!lead || !CANDIDATE_STATUSES.includes(newStatus)) return;
+
+  selectElement.disabled = true;
+  try {
+    const { data, error } = await supabaseClient
+      .from('meta_ads_leads')
+      .update({ status: newStatus })
+      .eq('lead_id', leadId)
+      .select('lead_id');
+
+    if (error) throw error;
+    if (!data?.length) throw new Error('No Meta lead was updated. Check HR permissions for this table.');
+
+    lead.status = newStatus;
+    selectElement.className = `form-select candidate-status-select status-${newStatus}`;
+    showMetaAdsMessage('Meta lead status updated.', 'success');
+  } catch (error) {
+    console.error('Meta lead status update failed:', error);
+    selectElement.value = previousStatus;
+    showMetaAdsMessage(`Could not update Meta lead status: ${error.message || 'Unknown error'}`, 'error');
+  } finally {
+    selectElement.disabled = false;
+  }
+}
+
 async function loadCandidatesData() {
   const tbody = document.getElementById('candidates-table-body');
   if (!tbody) return;
@@ -2624,18 +3065,25 @@ async function loadCandidatesData() {
   try {
     const { data, error } = await supabaseClient
       .from('candidates')
-      .select('id, full_name, phone_number, cv_phone, email, primary_skills, hr_comments, applied_role, cv_storage_path, cv_file_name, status, created_at')
+      .select('id, full_name, phone_number, cv_phone, email, primary_skills, hr_comments, applied_role, cv_storage_path, cv_file_name, whatsapp_message_id, status, created_at')
       .order('created_at', { ascending: false })
       .order('id', { ascending: false })
       .limit(CANDIDATE_PAGE_SIZE);
 
     if (error) throw error;
 
-    rawCandidates = data || [];
-    candidateNextCursor = rawCandidates.length
-      ? { created_at: rawCandidates[rawCandidates.length - 1].created_at, id: rawCandidates[rawCandidates.length - 1].id }
+    let candidates = data || [];
+    candidateNextCursor = candidates.length
+      ? { created_at: candidates[candidates.length - 1].created_at, id: candidates[candidates.length - 1].id }
       : null;
-    candidateHasMore = rawCandidates.length === CANDIDATE_PAGE_SIZE;
+    candidateHasMore = candidates.length === CANDIDATE_PAGE_SIZE;
+    try {
+      candidates = mergeRecentCandidateChats(candidates, await loadRecentCandidateChats());
+    } catch (error) {
+      console.error('Could not load recently active candidate chats:', error);
+      showCandidatesMessage(`Could not load recent chats: ${error.message || 'Unknown error'}`, 'error');
+    }
+    rawCandidates = await hydrateCandidatesWithLatestCv(candidates);
     filterCandidates();
     updateCandidateLoadMoreButton();
   } catch (err) {
@@ -2646,8 +3094,243 @@ async function loadCandidatesData() {
   }
 }
 
+async function loadRecentCandidateChats() {
+  const { data: messages, error: messagesError } = await supabaseClient
+    .from('candidate_messages')
+    .select('candidate_id, text_body, caption, message_type, message_timestamp')
+    .order('message_timestamp', { ascending: false })
+    .order('id', { ascending: false })
+    .limit(CANDIDATE_RECENT_CHAT_SCAN_SIZE);
+  if (messagesError) throw messagesError;
+
+  const latestMessageByCandidate = new Map();
+  for (const message of messages || []) {
+    if (!latestMessageByCandidate.has(message.candidate_id)) {
+      latestMessageByCandidate.set(message.candidate_id, message);
+    }
+  }
+  if (!latestMessageByCandidate.size) return [];
+
+  const columns = 'id, full_name, phone_number, cv_phone, email, primary_skills, hr_comments, applied_role, cv_storage_path, cv_file_name, whatsapp_message_id, status, created_at';
+  const candidateIds = Array.from(latestMessageByCandidate.keys());
+  const candidateBatches = [];
+  for (let index = 0; index < candidateIds.length; index += 100) {
+    candidateBatches.push(candidateIds.slice(index, index + 100));
+  }
+  const candidateResults = await Promise.all(candidateBatches.map(ids =>
+    supabaseClient.from('candidates').select(columns).in('id', ids)
+  ));
+  for (const result of candidateResults) {
+    if (result.error) throw result.error;
+  }
+  const candidates = candidateResults.flatMap(result => result.data || []);
+
+  return (candidates || []).map(candidate => {
+    const message = latestMessageByCandidate.get(candidate.id);
+    return {
+      ...candidate,
+      last_message_preview: message.text_body || message.caption || message.message_type || 'New WhatsApp message',
+      last_message_timestamp: message.message_timestamp,
+    };
+  });
+}
+
+function mergeRecentCandidateChats(candidates, recentChats) {
+  const candidatesById = new Map(candidates.map(candidate => [candidate.id, candidate]));
+  for (const chatCandidate of recentChats) {
+    const candidate = candidatesById.get(chatCandidate.id);
+    candidatesById.set(chatCandidate.id, {
+      ...candidate,
+      ...chatCandidate,
+      last_message_preview: chatCandidate.last_message_preview || candidate?.last_message_preview || '',
+      last_message_timestamp: chatCandidate.last_message_timestamp || candidate?.last_message_timestamp || null,
+    });
+  }
+  return Array.from(candidatesById.values());
+}
+
+async function hydrateCandidatesWithLatestCv(candidates) {
+  if (!candidates.length) return candidates;
+
+  const { data: messages, error } = await supabaseClient
+    .from('candidate_messages')
+    .select('candidate_id, whatsapp_message_id, media_mime_type, media_file_name, media_storage_path, message_timestamp')
+    .in('candidate_id', candidates.map(candidate => candidate.id))
+    .eq('direction', 'inbound')
+    .in('message_type', ['document', 'image'])
+    .in('media_mime_type', [
+      'application/pdf',
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      'image/jpeg',
+      'image/png',
+      'image/webp',
+    ])
+    .not('media_storage_path', 'is', null)
+    .order('message_timestamp', { ascending: false })
+    .limit(1000);
+
+  if (error) {
+    console.error('Could not check chat history for newer CVs:', error);
+    showCandidatesMessage(`Could not check recent WhatsApp CVs: ${error.message || 'Unknown error'}`, 'error');
+    return candidates;
+  }
+
+  const latestCvByCandidate = new Map();
+  for (const message of messages || []) {
+    if (!latestCvByCandidate.has(message.candidate_id)) {
+      latestCvByCandidate.set(message.candidate_id, message);
+    }
+  }
+
+  return candidates.map(candidate => {
+    const latestCv = latestCvByCandidate.get(candidate.id);
+    if (!latestCv || (
+      latestCv.whatsapp_message_id === candidate.whatsapp_message_id &&
+      candidate.cv_storage_path
+    )) {
+      return candidate;
+    }
+
+    return {
+      ...candidate,
+      cv_storage_path: latestCv.media_storage_path,
+      cv_storage_bucket: 'candidate-chat-media',
+      cv_file_name: latestCv.media_file_name || candidate.cv_file_name,
+      whatsapp_message_id: latestCv.whatsapp_message_id,
+    };
+  });
+}
+
+async function refreshCandidatesData() {
+  const portal = document.getElementById('recruitment-portal');
+  if (
+    !isRecruitmentUser() ||
+    document.hidden ||
+    !portal ||
+    portal.style.display === 'none' ||
+    candidateRefreshInFlight ||
+    candidatePageLoading
+  ) return;
+
+  candidateRefreshInFlight = true;
+  const existingCandidates = rawCandidates.slice();
+  const existingIds = existingCandidates.map(candidate => candidate.id);
+  const columns = 'id, full_name, phone_number, cv_phone, email, primary_skills, hr_comments, applied_role, cv_storage_path, cv_file_name, whatsapp_message_id, status, created_at';
+
+  try {
+    const loadedCandidatesRequest = existingIds.length
+      ? supabaseClient.from('candidates').select(columns).in('id', existingIds)
+      : Promise.resolve({ data: [], error: null });
+    const [latestResult, loadedResult] = await Promise.all([
+      supabaseClient
+        .from('candidates')
+        .select(columns)
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: false })
+        .limit(CANDIDATE_PAGE_SIZE),
+      loadedCandidatesRequest,
+    ]);
+
+    if (latestResult.error) throw latestResult.error;
+    if (loadedResult.error) throw loadedResult.error;
+    const recentChats = await loadRecentCandidateChats();
+
+    const refreshedById = new Map(existingCandidates.map(candidate => [candidate.id, candidate]));
+    for (const candidate of loadedResult.data || []) {
+      const previous = refreshedById.get(candidate.id);
+      refreshedById.set(candidate.id, {
+        ...previous,
+        ...candidate,
+        cv_storage_bucket: candidate.cv_storage_path ? CANDIDATE_BUCKET : null,
+        last_message_preview: previous?.last_message_preview || '',
+      });
+    }
+    for (const candidate of latestResult.data || []) {
+      const previous = refreshedById.get(candidate.id);
+      refreshedById.set(candidate.id, {
+        ...previous,
+        ...candidate,
+        cv_storage_bucket: candidate.cv_storage_path ? CANDIDATE_BUCKET : null,
+        last_message_preview: previous?.last_message_preview || '',
+      });
+    }
+    for (const candidate of recentChats) {
+      const previous = refreshedById.get(candidate.id);
+      refreshedById.set(candidate.id, {
+        ...previous,
+        ...candidate,
+        last_message_preview: candidate.last_message_preview || previous?.last_message_preview || '',
+        last_message_timestamp: candidate.last_message_timestamp || previous?.last_message_timestamp || null,
+      });
+    }
+
+    rawCandidates = Array.from(refreshedById.values())
+      .sort((left, right) =>
+        Date.parse(right.created_at) - Date.parse(left.created_at) ||
+        String(right.id).localeCompare(String(left.id))
+      );
+    rawCandidates = await hydrateCandidatesWithLatestCv(rawCandidates);
+    if (!candidateNextCursor && latestResult.data?.length) {
+      const last = latestResult.data[latestResult.data.length - 1];
+      candidateNextCursor = { created_at: last.created_at, id: last.id };
+    }
+    candidateHasMore = (latestResult.data || []).length === CANDIDATE_PAGE_SIZE;
+    filterCandidates();
+    updateCandidateLoadMoreButton();
+  } finally {
+    candidateRefreshInFlight = false;
+  }
+}
+
+async function recoverCandidateMedia() {
+  if (!isRecruitmentUser()) return;
+  if (!window.confirm('Retry downloading WhatsApp CV attachments that are missing from storage?')) return;
+
+  const button = document.getElementById('candidates-recover-media');
+  if (button) {
+    button.disabled = true;
+    button.textContent = 'Recovering...';
+  }
+
+  let cursor = null;
+  let checked = 0;
+  let recovered = 0;
+  let failed = 0;
+  let firstFailure = null;
+
+  try {
+    do {
+      const { data, error } = await supabaseClient.functions.invoke('recover-candidate-media', {
+        body: { cursor },
+      });
+      if (error) throw error;
+      if (!data || data.error) throw new Error(data?.error || 'No recovery result returned.');
+
+      checked += Number(data.checked) || 0;
+      recovered += Number(data.recovered) || 0;
+      failed += Number(data.failed) || 0;
+      firstFailure = firstFailure || data.firstFailure || null;
+      cursor = data.nextCursor || null;
+    } while (cursor);
+
+    await loadCandidatesData();
+    const result = checked
+      ? `Checked ${checked} attachments: recovered ${recovered}, failed ${failed}.${firstFailure ? ` First error: ${firstFailure}` : ''}`
+      : 'No missing WhatsApp CV attachments were found.';
+    showCandidatesMessage(result, failed ? 'error' : 'success');
+  } catch (error) {
+    console.error('Could not recover missing candidate CVs:', error);
+    showCandidatesMessage(`CV recovery failed: ${error.message || 'Unknown error'}`, 'error');
+  } finally {
+    if (button) {
+      button.disabled = false;
+      button.textContent = 'Recover Missing CVs';
+    }
+  }
+}
+
 async function loadMoreCandidates() {
-  if (candidatePageLoading || !candidateHasMore || !candidateNextCursor || !isRecruitmentUser()) return;
+  if (candidatePageLoading || candidateRefreshInFlight || !candidateHasMore || !candidateNextCursor || !isRecruitmentUser()) return;
 
   candidatePageLoading = true;
   updateCandidateLoadMoreButton();
@@ -2655,7 +3338,7 @@ async function loadMoreCandidates() {
     const cursor = candidateNextCursor;
     const { data, error } = await supabaseClient
       .from('candidates')
-      .select('id, full_name, phone_number, cv_phone, email, primary_skills, hr_comments, applied_role, cv_storage_path, cv_file_name, status, created_at')
+      .select('id, full_name, phone_number, cv_phone, email, primary_skills, hr_comments, applied_role, cv_storage_path, cv_file_name, whatsapp_message_id, status, created_at')
       .or(`created_at.lt.${cursor.created_at},and(created_at.eq.${cursor.created_at},id.lt.${cursor.id})`)
       .order('created_at', { ascending: false })
       .order('id', { ascending: false })
@@ -2663,7 +3346,9 @@ async function loadMoreCandidates() {
     if (error) throw error;
 
     const existingIds = new Set(rawCandidates.map(candidate => candidate.id));
-    const nextPage = (data || []).filter(candidate => !existingIds.has(candidate.id));
+    const nextPage = await hydrateCandidatesWithLatestCv(
+      (data || []).filter(candidate => !existingIds.has(candidate.id)),
+    );
     rawCandidates.push(...nextPage);
     if (data?.length) {
       const last = data[data.length - 1];
@@ -2765,7 +3450,11 @@ function renderCandidatesTable(candidates) {
     return;
   }
 
-  candidates.forEach(candidate => {
+  candidates.slice().sort((left, right) =>
+    Date.parse(right.last_message_timestamp || right.created_at) -
+      Date.parse(left.last_message_timestamp || left.created_at) ||
+    String(right.id).localeCompare(String(left.id))
+  ).forEach(candidate => {
     tbody.appendChild(createCandidateRow(candidate));
   });
 }
@@ -2849,12 +3538,30 @@ function createCandidateRow(c) {
     return row;
 }
 
-function updateCandidateMessagePreview(message) {
-  const candidate = rawCandidates.find(item => item.id === message.candidate_id);
-  if (!candidate) return;
+async function updateCandidateMessagePreview(message) {
+  let candidate = rawCandidates.find(item => item.id === message.candidate_id);
+  if (!candidate) {
+    const columns = 'id, full_name, phone_number, cv_phone, email, primary_skills, hr_comments, applied_role, cv_storage_path, cv_file_name, whatsapp_message_id, status, created_at';
+    const { data, error } = await supabaseClient
+      .from('candidates')
+      .select(columns)
+      .eq('id', message.candidate_id)
+      .maybeSingle();
+    if (error) throw error;
+    if (!data) return;
 
-  candidate.last_message_preview = message.text_body || message.caption || message.message_type || 'New WhatsApp message';
-  candidate.last_message_timestamp = message.message_timestamp || new Date().toISOString();
+    candidate = rawCandidates.find(item => item.id === data.id);
+    if (!candidate) {
+      candidate = data;
+      rawCandidates.unshift(candidate);
+    }
+  }
+
+  const messageTimestamp = message.message_timestamp || new Date().toISOString();
+  if (!candidate.last_message_timestamp || Date.parse(messageTimestamp) >= Date.parse(candidate.last_message_timestamp)) {
+    candidate.last_message_preview = message.text_body || message.caption || message.message_type || 'New WhatsApp message';
+    candidate.last_message_timestamp = messageTimestamp;
+  }
   updateCandidateRow(candidate);
 }
 
@@ -2870,21 +3577,59 @@ async function viewCandidateCv(candidateId) {
   const win = window.open('about:blank', '_blank');
   if (win) win.opener = null;
 
-  const { data, error } = await supabaseClient.storage
-    .from(CANDIDATE_BUCKET)
-    .createSignedUrl(candidate.cv_storage_path, 60);
+  const legacyCvPath = candidateCvStoragePath(candidate);
+  const chatMediaPath = candidateChatStoragePath(candidate);
+  const attempts = [
+    { bucket: candidate.cv_storage_bucket || CANDIDATE_BUCKET, path: candidate.cv_storage_path },
+    ...(legacyCvPath && legacyCvPath !== candidate.cv_storage_path
+      ? [{ bucket: CANDIDATE_BUCKET, path: legacyCvPath }]
+      : []),
+    ...(chatMediaPath ? [{ bucket: 'candidate-chat-media', path: chatMediaPath }] : []),
+  ];
+  let signedUrl = null;
+  let lastError = null;
 
-  if (error || !data?.signedUrl) {
+  for (const attempt of attempts) {
+    const { data, error } = await supabaseClient.storage
+      .from(attempt.bucket)
+      .createSignedUrl(attempt.path, 60);
+    if (!error && data?.signedUrl) {
+      signedUrl = data.signedUrl;
+      break;
+    }
+    lastError = error || new Error('No URL returned.');
+  }
+
+  if (!signedUrl) {
     if (win) win.close();
-    showCandidatesMessage(`Could not open CV: ${error?.message || 'no URL returned'}`, 'error');
+    showCandidatesMessage(`Could not open CV: ${lastError?.message || 'no URL returned'}`, 'error');
     return;
   }
 
   if (win) {
-    win.location.href = data.signedUrl;
+    win.location.href = signedUrl;
   } else {
     showCandidatesMessage('Your browser blocked the new tab. Allow pop-ups for this site and try again.', 'error');
   }
+}
+
+function safeCandidateStorageSegment(value) {
+  return String(value || '')
+    .normalize('NFKC')
+    .replace(/[^a-zA-Z0-9._-]/g, '_')
+    .slice(0, 120);
+}
+
+function candidateCvStoragePath(record) {
+  const messageId = safeCandidateStorageSegment(record.whatsapp_message_id);
+  const fileName = safeCandidateStorageSegment(record.cv_file_name || record.media_file_name);
+  return messageId && fileName ? `whatsapp/${messageId}/${fileName}` : null;
+}
+
+function candidateChatStoragePath(record) {
+  const messageId = safeCandidateStorageSegment(record.whatsapp_message_id);
+  const fileName = safeCandidateStorageSegment(record.media_file_name || record.cv_file_name);
+  return messageId && fileName ? `${messageId}/${fileName}` : null;
 }
 
 function openCandidateWhatsApp(candidateId) {
@@ -2997,12 +3742,33 @@ function candidateMessageContent(message, signedUrl) {
 
 async function createCandidateChatBubble(message) {
   let signedUrl = null;
-  if (message.media_storage_path) {
+  const cvPath = candidateCvStoragePath(message);
+  const chatPath = candidateChatStoragePath(message);
+  const attempts = [
+    ...(message.media_storage_path
+      ? [{ bucket: 'candidate-chat-media', path: message.media_storage_path }]
+      : []),
+    ...(message.media_storage_path
+      ? [{ bucket: CANDIDATE_BUCKET, path: message.media_storage_path }]
+      : []),
+    ...(cvPath ? [{ bucket: CANDIDATE_BUCKET, path: cvPath }] : []),
+    ...(chatPath ? [{ bucket: 'candidate-chat-media', path: chatPath }] : []),
+  ];
+  let lastError = null;
+
+  for (const attempt of attempts) {
     const { data, error } = await supabaseClient.storage
-      .from('candidate-chat-media')
-      .createSignedUrl(message.media_storage_path, 300);
-    if (error) throw error;
-    signedUrl = data?.signedUrl || null;
+      .from(attempt.bucket)
+      .createSignedUrl(attempt.path, 300);
+    if (!error && data?.signedUrl) {
+      signedUrl = data.signedUrl;
+      break;
+    }
+    lastError = error || new Error('No URL returned.');
+  }
+
+  if (!signedUrl && attempts.length && lastError) {
+    console.warn(`Could not sign WhatsApp attachment ${message.whatsapp_message_id || message.id}:`, lastError);
   }
 
   const direction = message.direction === 'outbound' ? 'outbound' : 'inbound';
@@ -3073,7 +3839,7 @@ async function syncCandidateChatMessagesSinceLatest(candidateId) {
   while (candidateId === candidateChatId) {
     let query = supabaseClient
       .from('candidate_messages')
-      .select('id, candidate_id, direction, message_type, text_body, caption, media_id, media_mime_type, media_file_name, media_storage_path, delivery_status, message_timestamp')
+      .select('id, candidate_id, whatsapp_message_id, direction, message_type, text_body, caption, media_id, media_mime_type, media_file_name, media_storage_path, delivery_status, message_timestamp')
       .eq('candidate_id', candidateId)
       .order('message_timestamp', { ascending: true })
       .order('id', { ascending: true })
@@ -3110,7 +3876,7 @@ async function loadOlderCandidateChat() {
   try {
     const { data: messages, error } = await supabaseClient
       .from('candidate_messages')
-      .select('id, candidate_id, direction, message_type, text_body, caption, media_id, media_mime_type, media_file_name, media_storage_path, delivery_status, message_timestamp')
+      .select('id, candidate_id, whatsapp_message_id, direction, message_type, text_body, caption, media_id, media_mime_type, media_file_name, media_storage_path, delivery_status, message_timestamp')
       .eq('candidate_id', candidateId)
       .or(`message_timestamp.lt.${cursor.message_timestamp},and(message_timestamp.eq.${cursor.message_timestamp},id.lt.${cursor.id})`)
       .order('message_timestamp', { ascending: false })
@@ -3159,7 +3925,7 @@ async function loadCandidateChat() {
   try {
     const { data: newestFirst, error } = await supabaseClient
       .from('candidate_messages')
-      .select('id, candidate_id, direction, message_type, text_body, caption, media_id, media_mime_type, media_file_name, media_storage_path, delivery_status, message_timestamp')
+      .select('id, candidate_id, whatsapp_message_id, direction, message_type, text_body, caption, media_id, media_mime_type, media_file_name, media_storage_path, delivery_status, message_timestamp')
       .eq('candidate_id', candidateId)
       .order('message_timestamp', { ascending: false })
       .order('id', { ascending: false })
@@ -3284,7 +4050,7 @@ async function sendCandidateChatReply(event) {
         delivery_status: 'sent',
       };
       await appendCandidateChatMessage(sentMessage);
-      updateCandidateMessagePreview(sentMessage);
+      await updateCandidateMessagePreview(sentMessage);
     }
   } catch (error) {
     console.error('Candidate WhatsApp reply failed:', error);
