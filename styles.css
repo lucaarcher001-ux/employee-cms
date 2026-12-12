@@ -845,3 +845,54 @@ body {
 .btn-unlock:hover {
   background-color: #059669;
 }
+
+.directory-status-tabs {
+  display: flex;
+  gap: 1rem;
+  margin-top: 1rem;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.directory-status-tab {
+  padding: 0.65rem 0.25rem;
+  color: var(--text-muted);
+  background: transparent;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.directory-status-tab.active {
+  color: var(--accent-indigo);
+  border-bottom-color: var(--accent-indigo);
+}
+
+.directory-status-tab span {
+  margin-left: 0.25rem;
+  color: inherit;
+}
+
+.directory-employment-status {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.15rem 0.55rem;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 700;
+}
+
+.directory-employment-status.current {
+  color: #15803d;
+  background: #dcfce7;
+}
+
+.directory-employment-status.former {
+  color: #b91c1c;
+  background: #fee2e2;
+}
+
+#directory-grid-view .btn-secondary {
+  margin-top: 0.35rem;
+}

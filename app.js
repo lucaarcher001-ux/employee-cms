@@ -206,7 +206,7 @@ async function loadEmployeeDirectoryData() {
 
     rawDirectoryEmployees = profiles || [];
     updateEmployeeDirectoryCounts();
-    renderEmployeeDirectory(rawDirectoryEmployees);
+    filterEmployeeDirectory();
 
   } catch (err) {
     console.error("Directory fetch error:", err);

@@ -472,11 +472,27 @@
         <div class="glass-card">
           <div class="card-title" style="display: flex; justify-content: space-between; align-items: center;">
             <h3>👥 Employee Directory</h3>
-            <div style="display: flex; gap: 0.5rem;">
-              <input type="text" id="directory-search" class="form-input" placeholder="Search staff..." onkeyup="filterEmployeeDirectory()">
+            <div style="display: flex; gap: 0.5rem; flex-wrap: wrap;">
+              <input type="text" id="directory-search" class="form-input" placeholder="Search staff..." oninput="filterEmployeeDirectory()">
+              <select id="directory-role-filter" class="form-select" onchange="filterEmployeeDirectory()" style="width: 150px;">
+                <option value="all">All Roles</option>
+                <option value="sales">Sales</option>
+                <option value="operations">Operations</option>
+                <option value="hr">HR</option>
+                <option value="admin">Admin</option>
+              </select>
               <button id="view-btn-grid" class="btn-secondary" onclick="toggleDirectoryView('grid')">Grid</button>
               <button id="view-btn-table" class="btn-secondary" onclick="toggleDirectoryView('table')">Table</button>
             </div>
+          </div>
+
+          <div class="directory-status-tabs" role="tablist" aria-label="Employee status">
+            <button type="button" id="directory-current-tab" class="directory-status-tab active" role="tab" aria-selected="true" onclick="setEmployeeDirectoryStatus('current')">
+              Current Employees <span id="directory-current-count">0</span>
+            </button>
+            <button type="button" id="directory-former-tab" class="directory-status-tab" role="tab" aria-selected="false" onclick="setEmployeeDirectoryStatus('former')">
+              Former Employees <span id="directory-former-count">0</span>
+            </button>
           </div>
 
           <div id="directory-grid-view" style="display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 1rem; margin-top: 1rem;">
@@ -489,7 +505,8 @@
                   <th>Employee</th>
                   <th>Email</th>
                   <th>Role</th>
-                  <th style="text-align: right;">Action</th>
+                  <th>Employment Status</th>
+                  <th style="text-align: right;">Actions</th>
                 </tr>
               </thead>
               <tbody id="directory-table-body">
@@ -498,58 +515,6 @@
           </div>
         </div>
       </section>
-<!-- ========================================== -->
-<!-- 4. EMPLOYEE DIRECTORY PORTAL              -->
-<!-- ========================================== -->
-<section id="directory-portal" class="portal-section" style="display: none; padding: 1.5rem;">
-  <!-- Header & Toolbar -->
-  <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.5rem; flex-wrap: wrap; gap: 1rem;">
-    <div>
-      <h2 style="margin: 0; color: #0f172a;">Employee Directory</h2>
-      <p style="color: #64748b; margin-top: 0.25rem; font-size: 0.9rem;">Browse and inspect employee profiles across all departments.</p>
-    </div>
-    
-    <!-- Search, Filter & View Controls -->
-    <div style="display: flex; gap: 0.75rem; flex-wrap: wrap; align-items: center;">
-      <input type="text" id="directory-search" class="form-input" placeholder="Search by name or email..." oninput="filterEmployeeDirectory()" style="width: 240px; padding: 6px 10px;">
-      
-      <select id="directory-role-filter" class="form-select" onchange="filterEmployeeDirectory()" style="width: 150px; padding: 6px 10px;">
-        <option value="all">All Roles</option>
-        <option value="sales">Sales</option>
-        <option value="operations">Operations</option>
-        <option value="hr">HR</option>
-        <option value="admin">Admin</option>
-      </select>
-
-      <div style="display: flex; background: #e2e8f0; border-radius: 6px; padding: 2px;">
-        <button id="view-btn-grid" class="btn-secondary" style="padding: 0.3rem 0.75rem; border: none; background: #ffffff; cursor: pointer;" onclick="toggleDirectoryView('grid')">Grid</button>
-        <button id="view-btn-table" class="btn-secondary" style="padding: 0.3rem 0.75rem; border: none; background: transparent; cursor: pointer;" onclick="toggleDirectoryView('table')">Table</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- Grid View Container -->
-  <div id="directory-grid-view" style="display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 1.25rem;">
-    <!-- Dynamic Employee Cards Rendered Here -->
-  </div>
-
-  <!-- Table View Container -->
-  <div id="directory-table-view" style="display: none; overflow-x: auto; background: #ffffff; border-radius: 8px; border: 1px solid #e2e8f0;">
-    <table style="width: 100%; border-collapse: collapse; text-align: left; font-size: 0.9rem;">
-      <thead style="background: #f8fafc; border-bottom: 1px solid #e2e8f0;">
-        <tr>
-          <th style="padding: 12px; color: #64748b;">Employee</th>
-          <th style="padding: 12px; color: #64748b;">Email</th>
-          <th style="padding: 12px; color: #64748b;">Role</th>
-          <th style="padding: 12px; color: #64748b; text-align: right;">Actions</th>
-        </tr>
-      </thead>
-      <tbody id="directory-table-body">
-        <!-- Dynamic Employee Rows Rendered Here -->
-      </tbody>
-    </table>
-  </div>
-</section>
 
 
       <!-- ========================================== -->
