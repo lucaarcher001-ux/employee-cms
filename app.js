@@ -15,6 +15,7 @@ let currentUser = null; // Holds { id, email, full_name, role }
 // On page load: check for an active Supabase auth session
 // ---------------------------------------------------------------------------
 window.addEventListener('DOMContentLoaded', async () => {
+  syncAttendanceExportDatesToPayrollMonth();
   const { data: { session } } = await supabaseClient.auth.getSession();
   if (session) {
     await loadProfileAndEnterApp(session.user.id);
@@ -1558,12 +1559,14 @@ async function loadHrPortalData() {
     // 1. Fetch ALL active profiles without requesting base_salary column
     const { data: profiles, error: profileErr } = await supabaseClient
       .from('profiles')
-      .select('id, full_name, role');
+      .select('id, full_name, role, zk_user_id');
 
     if (profileErr) {
       tbody.innerHTML = `<tr><td colspan="7" style="color: var(--accent-red);">Error loading profiles: ${profileErr.message}</td></tr>`;
       return;
     }
+
+    populateAttendanceExportEmployees(profiles || []);
 
     // 2. Fetch existing payroll records for the selected month
     const { data: records, error: payrollErr } = await supabaseClient
@@ -1735,6 +1738,284 @@ function getPayPeriodRange(monthYear) {
   const startDate = `${prevMonthStr(monthYear)}-16`;
   const endDate = `${monthYear}-16`; // exclusive upper bound, so the 15th is the last day included
   return { startDate, endDate };
+}
+
+function syncAttendanceExportDatesToPayrollMonth() {
+  const monthYear = getSelectedMonth();
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(monthYear)) return;
+
+  const { startDate, endDate } = getPayPeriodRange(monthYear);
+  const toDate = new Date(`${endDate}T00:00:00.000Z`);
+  toDate.setUTCDate(toDate.getUTCDate() - 1);
+
+  const fromInput = document.getElementById('attendance-export-from');
+  const toInput = document.getElementById('attendance-export-to');
+  if (fromInput) fromInput.value = startDate;
+  if (toInput) toInput.value = toDate.toISOString().slice(0, 10);
+}
+
+function populateAttendanceExportEmployees(profiles) {
+  const select = document.getElementById('attendance-export-employee');
+  if (!select) return;
+
+  const selectedId = select.value;
+  select.innerHTML = '<option value="all">All employees</option>';
+  profiles.forEach(profile => {
+    const option = document.createElement('option');
+    option.value = profile.id;
+    option.textContent = profile.full_name || profile.email || '(unknown)';
+    select.appendChild(option);
+  });
+
+  if (profiles.some(profile => profile.id === selectedId)) {
+    select.value = selectedId;
+  }
+}
+
+async function fetchAllAttendanceRows(buildQuery) {
+  const rows = [];
+  const pageSize = 1000;
+
+  for (let offset = 0; ; offset += pageSize) {
+    const { data, error } = await buildQuery(offset, offset + pageSize - 1);
+    if (error) throw error;
+
+    rows.push(...(data || []));
+    if (!data || data.length < pageSize) return rows;
+  }
+}
+
+function csvCell(value, protectFormula = false) {
+  let text = value == null ? '' : String(value);
+  if (protectFormula && /^[\s\u0000-\u001f]*[=+\-@]/.test(text)) {
+    text = `'${text}`;
+  }
+  return `"${text.replace(/"/g, '""')}"`;
+}
+
+function getAttendanceMinutes(startTime, endTime) {
+  if (!startTime || !endTime) return '';
+  const start = new Date(startTime).getTime();
+  const end = new Date(endTime).getTime();
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return '';
+  return Math.floor((end - start) / 60000);
+}
+
+function getAttendanceLateMinutes(arrivalTime, shiftDate) {
+  if (!arrivalTime) return '';
+  const arrival = new Date(arrivalTime).getTime();
+  if (!Number.isFinite(arrival)) return '';
+
+  const [year, month, day] = shiftDate.split('-').map(Number);
+  const shiftStart = Date.UTC(year, month - 1, day, 15);
+  const graceEnd = shiftStart + 15 * 60000;
+  return arrival > graceEnd ? Math.floor((arrival - shiftStart) / 60000) : 0;
+}
+
+function getAttendanceOvertimeMinutes(departureTime, shiftDate) {
+  if (!departureTime) return '';
+  const departure = new Date(departureTime).getTime();
+  if (!Number.isFinite(departure)) return '';
+
+  const [year, month, day] = shiftDate.split('-').map(Number);
+  const shiftEnd = Date.UTC(year, month - 1, day + 1, 0);
+  return departure > shiftEnd ? Math.floor((departure - shiftEnd) / 60000) : 0;
+}
+
+function getMinuteBalanceResult(netMinutes) {
+  if (!Number.isFinite(netMinutes) || netMinutes === 0) return 'Even';
+  return netMinutes > 0 ? 'Plus (overtime surplus)' : 'Minus (late deficit)';
+}
+
+async function exportAttendanceCsv() {
+  const fromDate = document.getElementById('attendance-export-from')?.value || '';
+  const toDate = document.getElementById('attendance-export-to')?.value || '';
+  const selectedEmployeeId = document.getElementById('attendance-export-employee')?.value || 'all';
+
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(fromDate) || !/^\d{4}-\d{2}-\d{2}$/.test(toDate)) {
+    alert('Please select both the start and end dates.');
+    return;
+  }
+
+  if (fromDate > toDate) {
+    alert('The start date must be on or before the end date.');
+    return;
+  }
+
+  try {
+    const profiles = await fetchAllAttendanceRows((from, to) => supabaseClient
+      .from('profiles')
+      .select('id, full_name, role, zk_user_id')
+      .order('full_name', { ascending: true })
+      .order('id', { ascending: true })
+      .range(from, to));
+
+    const selectedProfiles = selectedEmployeeId === 'all'
+      ? profiles
+      : profiles.filter(profile => profile.id === selectedEmployeeId);
+    if (selectedProfiles.length === 0) {
+      alert('The selected employee could not be found. Refresh the payroll summary and try again.');
+      return;
+    }
+
+    const toDateExclusive = new Date(`${toDate}T00:00:00.000Z`);
+    toDateExclusive.setUTCDate(toDateExclusive.getUTCDate() + 1);
+    const endDateExclusive = toDateExclusive.toISOString().slice(0, 10);
+    const selectedUserIds = selectedProfiles.map(profile => profile.id);
+    const shifts = await fetchAllAttendanceRows((from, to) => {
+      let query = supabaseClient
+      .from('shift_records')
+      .select('user_id, shift_date, in_time, out_time, late_minutes, status, is_lop')
+      .gte('shift_date', fromDate)
+      .lt('shift_date', endDateExclusive);
+      if (selectedEmployeeId !== 'all') query = query.in('user_id', selectedUserIds);
+      return query
+      .order('shift_date', { ascending: true })
+      .order('user_id', { ascending: true })
+      .range(from, to);
+    });
+
+    const profileByZkUserId = new Map(
+      selectedProfiles.filter(profile => profile.zk_user_id)
+        .map(profile => [String(profile.zk_user_id), profile])
+    );
+    const shiftsByUserDate = new Map(
+      shifts.map(shift => [`${shift.user_id}|${shift.shift_date}`, shift])
+    );
+    const zkUserIds = [...profileByZkUserId.keys()];
+    const punchesByUserDate = new Map();
+
+    if (zkUserIds.length > 0) {
+      const startPunchTime = `${fromDate}T13:00:00.000Z`;
+      const endPunchTime = `${endDateExclusive}T03:00:00.000Z`;
+      const punches = await fetchAllAttendanceRows((from, to) => supabaseClient
+        .from('raw_attendance_logs')
+        .select('id, zk_user_id, punch_time, punch_type')
+        .in('zk_user_id', zkUserIds)
+        .gte('punch_time', startPunchTime)
+        .lte('punch_time', endPunchTime)
+        .order('punch_time', { ascending: true })
+        .order('id', { ascending: true })
+        .range(from, to));
+
+      punches.forEach(punch => {
+        const punchType = String(punch.punch_type || '').toUpperCase();
+        if (punchType !== 'IN' && punchType !== 'OUT') return;
+
+        const shiftDate = getPktShiftDate(punch.punch_time);
+        const profile = profileByZkUserId.get(String(punch.zk_user_id));
+        if (!shiftDate || !profile || shiftDate < fromDate || shiftDate > toDate) return;
+
+        const key = `${profile.id}|${shiftDate}`;
+        if (!punchesByUserDate.has(key)) {
+          punchesByUserDate.set(key, { inTime: null, outTime: null });
+        }
+
+        const dayPunches = punchesByUserDate.get(key);
+        if (punchType === 'IN' && !dayPunches.inTime) {
+          dayPunches.inTime = punch.punch_time;
+        } else if (punchType === 'OUT') {
+          dayPunches.outTime = punch.punch_time;
+        }
+      });
+    }
+
+    const [startYear, startMonth, startDay] = fromDate.split('-').map(Number);
+    const [endYear, endMonth, endDay] = endDateExclusive.split('-').map(Number);
+    const cursor = new Date(Date.UTC(startYear, startMonth - 1, startDay));
+    const end = new Date(Date.UTC(endYear, endMonth - 1, endDay));
+    const totalsByEmployee = new Map(selectedProfiles.map(profile => [
+      profile.id,
+      { worked: 0, late: 0, overtime: 0 }
+    ]));
+    const csvRows = [[
+      'Employee Name', 'Role', 'Date', 'Day', 'Attendance Status', 'Arrival Time',
+      'Departure Time', 'Total Worked Minutes', 'Late Minutes', 'Overtime Minutes',
+      'Net Balance Minutes (OT - Late)', 'Balance Result', 'LOP'
+    ]];
+
+    while (cursor < end) {
+      const shiftDate = cursor.toISOString().slice(0, 10);
+      const isSunday = cursor.getUTCDay() === 0;
+
+      selectedProfiles.forEach(profile => {
+        const key = `${profile.id}|${shiftDate}`;
+        const shift = shiftsByUserDate.get(key);
+        const punches = punchesByUserDate.get(key);
+        const arrivalTime = punches?.inTime || shift?.in_time || null;
+        const departureTime = punches?.outTime || shift?.out_time || null;
+        const workedMinutes = getAttendanceMinutes(arrivalTime, departureTime);
+        const lateMinutes = shift?.late_minutes ?? getAttendanceLateMinutes(arrivalTime, shiftDate);
+        const overtimeMinutes = getAttendanceOvertimeMinutes(departureTime, shiftDate);
+        const hasLateMinutes = lateMinutes !== '' && Number.isFinite(Number(lateMinutes));
+        const hasOvertimeMinutes = overtimeMinutes !== '' && Number.isFinite(Number(overtimeMinutes));
+        const netMinutes = hasLateMinutes && hasOvertimeMinutes
+          ? Number(overtimeMinutes) - Number(lateMinutes)
+          : '';
+        const employeeTotals = totalsByEmployee.get(profile.id);
+        if (workedMinutes !== '') employeeTotals.worked += workedMinutes;
+        if (hasLateMinutes) employeeTotals.late += Number(lateMinutes);
+        if (hasOvertimeMinutes) employeeTotals.overtime += Number(overtimeMinutes);
+        const status = isSunday
+          ? 'Weekly Off'
+          : shift?.status || (punches ? (punches.inTime && !punches.outTime ? 'In Progress' : 'Punch Synced') : 'No Record');
+
+        csvRows.push([
+          csvCell(profile.full_name || '(unknown)', true),
+          csvCell(profile.role, true),
+          csvCell(shiftDate),
+          csvCell(new Date(`${shiftDate}T00:00:00.000Z`).toLocaleDateString('en-US', { weekday: 'long', timeZone: 'UTC' })),
+          csvCell(status, true),
+          csvCell(arrivalTime ? formatPktClockTime(arrivalTime) : ''),
+          csvCell(departureTime ? formatPktClockTime(departureTime) : ''),
+          csvCell(workedMinutes),
+          csvCell(lateMinutes),
+          csvCell(overtimeMinutes),
+          csvCell(netMinutes),
+          csvCell(getMinuteBalanceResult(netMinutes), true),
+          csvCell(shift?.is_lop ? 'Yes' : 'No')
+        ]);
+      });
+
+      cursor.setUTCDate(cursor.getUTCDate() + 1);
+    }
+
+    csvRows.push([]);
+    selectedProfiles.forEach(profile => {
+      const totals = totalsByEmployee.get(profile.id);
+      const netMinutes = totals.overtime - totals.late;
+      csvRows.push([
+        csvCell(`TOTAL - ${profile.full_name || '(unknown)'}`, true),
+        csvCell(profile.role, true),
+        '', '',
+        csvCell('PERIOD TOTAL', true),
+        '', '',
+        csvCell(totals.worked),
+        csvCell(totals.late),
+        csvCell(totals.overtime),
+        csvCell(netMinutes),
+        csvCell(getMinuteBalanceResult(netMinutes), true),
+        ''
+      ]);
+    });
+
+    const csv = csvRows.map(row => row.join(',')).join('\r\n');
+    const blob = new Blob(['\uFEFF', csv], { type: 'text/csv;charset=utf-8;' });
+    const downloadUrl = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = downloadUrl;
+    const employeeName = selectedEmployeeId === 'all'
+      ? 'all_employees'
+      : (selectedProfiles[0].full_name || 'employee').replace(/[^a-z0-9_-]+/gi, '_');
+    link.download = `attendance_${employeeName}_${fromDate}_to_${toDate}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000);
+  } catch (error) {
+    console.error('Could not export monthly attendance:', error);
+    alert(`Could not export attendance for ${fromDate} to ${toDate}: ${error.message || error}`);
+  }
 }
 
 async function runPayrollEngine() {

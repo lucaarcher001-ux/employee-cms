@@ -338,7 +338,7 @@
             <div style="display:flex; gap:0.75rem; align-items:center; flex-wrap: wrap;">
               <input type="month" id="hr-month-picker" name="hr-month-picker" class="form-input"
                 style="width:auto; padding:0.4rem 0.6rem;" value="2026-07"
-                onchange="if(typeof loadHrPortalData === 'function') loadHrPortalData();">
+                onchange="syncAttendanceExportDatesToPayrollMonth(); if(typeof loadHrPortalData === 'function') loadHrPortalData();">
               <button type="button" class="btn-secondary" onclick="loadHrPortalData()">View</button>
               <button type="button" class="btn-secondary" onclick="runPayrollEngine()">Run Payroll Engine</button>
 
@@ -353,6 +353,24 @@
 
               <small id="payroll-lock-meta" style="display: none; color: var(--text-muted); font-size: 0.75rem;"></small>
             </div>
+          </div>
+
+          <div style="display:flex; gap:0.75rem; align-items:end; flex-wrap:wrap; margin:0 0 1rem;">
+            <label style="display:flex; flex-direction:column; gap:0.25rem; font-size:0.75rem; color:var(--text-muted);">
+              Employee
+              <select id="attendance-export-employee" class="form-input" style="min-width:180px; padding:0.4rem 0.6rem;">
+                <option value="all">All employees</option>
+              </select>
+            </label>
+            <label style="display:flex; flex-direction:column; gap:0.25rem; font-size:0.75rem; color:var(--text-muted);">
+              From
+              <input type="date" id="attendance-export-from" class="form-input" style="padding:0.4rem 0.6rem;">
+            </label>
+            <label style="display:flex; flex-direction:column; gap:0.25rem; font-size:0.75rem; color:var(--text-muted);">
+              To
+              <input type="date" id="attendance-export-to" class="form-input" style="padding:0.4rem 0.6rem;">
+            </label>
+            <button type="button" class="btn-secondary" onclick="exportAttendanceCsv()">Export Attendance CSV</button>
           </div>
 
           <div class="table-container">
