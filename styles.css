@@ -596,6 +596,143 @@ body {
   font-size: 0.68rem !important;
 }
 
+.recruitment-source-tabs {
+  display: flex;
+  gap: 0.5rem;
+  margin-bottom: 1rem;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.recruitment-source-tab {
+  padding: 0.65rem 1rem;
+  color: var(--text-muted);
+  background: transparent;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.recruitment-source-tab.active {
+  color: var(--accent-indigo);
+  border-bottom-color: var(--accent-indigo);
+}
+
+.meta-leads-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  margin-bottom: 1rem;
+}
+
+.meta-leads-toolbar .form-input {
+  flex: 1 1 260px;
+  max-width: 420px;
+}
+
+.meta-leads-toolbar .form-select {
+  width: 170px;
+}
+
+.meta-leads-count {
+  margin-bottom: 0.75rem;
+  color: var(--text-muted);
+  font-size: 0.82rem;
+}
+
+.meta-leads-message {
+  display: none;
+  margin-bottom: 1rem;
+  padding: 0.65rem 0.85rem;
+  border-radius: 8px;
+  font-size: 0.85rem;
+}
+
+.meta-leads-message.error {
+  color: #b91c1c;
+  background: #fee2e2;
+  border: 1px solid #fecaca;
+}
+
+.meta-leads-message.success {
+  color: #15803d;
+  background: #dcfce7;
+  border: 1px solid #bbf7d0;
+}
+
+.meta-leads-table {
+  min-width: 850px;
+}
+
+.meta-leads-table td {
+  vertical-align: middle;
+}
+
+.meta-lead-secondary {
+  margin-top: 0.2rem;
+  color: var(--text-muted);
+  font-size: 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+.meta-lead-phone-link {
+  color: var(--accent-green);
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.meta-lead-phone-link:hover,
+.meta-lead-phone-link:focus-visible {
+  text-decoration: underline;
+}
+
+.meta-lead-source-details {
+  color: var(--text-muted);
+  font-size: 0.75rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.meta-lead-answer-details {
+  margin-top: 0.4rem;
+  font-size: 0.72rem;
+}
+
+.meta-lead-answer-details summary {
+  color: var(--accent-indigo);
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.meta-lead-answer-details dl {
+  display: grid;
+  gap: 0.45rem;
+  margin-top: 0.45rem;
+  max-width: 420px;
+  white-space: normal;
+}
+
+.meta-lead-answer dt {
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.meta-lead-answer dd {
+  margin: 0.1rem 0 0;
+  color: var(--text-main);
+  overflow-wrap: anywhere;
+}
+
+.meta-leads-load-more-wrap {
+  display: flex;
+  justify-content: center;
+  margin-top: 1rem;
+}
+
 .candidate-chat-overlay {
   z-index: 1000;
 }

@@ -194,6 +194,7 @@
 </div>
 </section>
 
+
       <!-- ========================================== -->
       <!-- 2. OPERATIONS WORKSPACE                    -->
       <!-- ========================================== -->
@@ -542,12 +543,80 @@
         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem; flex-wrap: wrap; gap: 1rem;">
           <div>
             <h2 style="margin: 0; color: #0f172a;">Recruitment</h2>
-            <p style="color: #64748b; margin-top: 0.25rem; font-size: 0.9rem;">CVs received on the business WhatsApp number, newest first.</p>
+            <p style="color: #64748b; margin-top: 0.25rem; font-size: 0.9rem;">Review applicants from WhatsApp CVs and Meta lead forms.</p>
+          </div>
+        </div>
+
+        <div class="recruitment-source-tabs" role="tablist" aria-label="Applicant source">
+          <button id="recruitment-whatsapp-tab" class="recruitment-source-tab active" type="button" role="tab" aria-selected="true" onclick="switchRecruitmentSource('whatsapp')">WhatsApp Applicants</button>
+          <button id="recruitment-meta-tab" class="recruitment-source-tab" type="button" role="tab" aria-selected="false" onclick="switchRecruitmentSource('meta')">Meta Leads Cold callers</button>
+        </div>
+
+        <div id="recruitment-whatsapp-view" role="tabpanel" aria-labelledby="recruitment-whatsapp-tab">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem; flex-wrap: wrap; gap: 0.75rem;">
+            <div style="display: flex; gap: 0.75rem; flex-wrap: wrap; align-items: center;">
+              <input type="text" id="candidates-search" class="form-input" placeholder="Search name, phone, skills..." oninput="filterCandidates()" style="width: 240px; padding: 6px 10px;">
+              <select id="candidates-status-filter" class="form-select" onchange="filterCandidates()" style="width: 150px; padding: 6px 10px;">
+                <option value="all">All Statuses</option>
+                <option value="new">New</option>
+                <option value="shortlisted">Shortlisted</option>
+                <option value="interview">Interview</option>
+                <option value="rescheduled">Rescheduled</option>
+                <option value="hired">Hired</option>
+                <option value="rejected">Rejected</option>
+              </select>
+              <select id="candidates-role-filter" class="form-select" onchange="filterCandidates()" style="width: 170px; padding: 6px 10px;">
+                <option value="all">All Roles</option>
+                <option value="Sales">Sales</option>
+                <option value="Account Manager">Account Manager</option>
+                <option value="Designer">Designer</option>
+                <option value="Developer">Developer</option>
+                <option value="HR">HR</option>
+                <option value="__none__">No role set</option>
+              </select>
+            </div>
+            <div style="display: flex; gap: 0.5rem;">
+              <button id="candidates-recover-media" type="button" class="btn-secondary" onclick="recoverCandidateMedia()">Recover Missing CVs</button>
+              <button type="button" class="btn-secondary" onclick="loadCandidatesData()">Refresh</button>
+            </div>
           </div>
 
-          <div style="display: flex; gap: 0.75rem; flex-wrap: wrap; align-items: center;">
-            <input type="text" id="candidates-search" class="form-input" placeholder="Search name, phone, skills..." oninput="filterCandidates()" style="width: 240px; padding: 6px 10px;">
-            <select id="candidates-status-filter" class="form-select" onchange="filterCandidates()" style="width: 150px; padding: 6px 10px;">
+          <div id="candidates-counts" style="display: flex; gap: 0.5rem; flex-wrap: wrap; margin-bottom: 1rem;"></div>
+
+          <div id="candidates-message" role="status" style="display: none; padding: 0.6rem 0.85rem; border-radius: 8px; font-size: 0.85rem; margin-bottom: 1rem;"></div>
+
+          <div class="glass-card">
+            <div class="table-container">
+              <table class="custom-table candidates-table">
+                <thead>
+                  <tr>
+                    <th>Name</th>
+                    <th>Phone</th>
+                    <th>Role</th>
+                    <th>Skills</th>
+                    <th>Status</th>
+                    <th>CV File</th>
+                    <th>Received (PKT)</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="candidates-table-body">
+                  <tr>
+                    <td colspan="8" style="text-align:center; color: var(--text-muted);">Loading candidates...</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+          <div style="display: flex; justify-content: center; margin-top: 1rem;">
+            <button id="candidates-load-more" type="button" class="btn-secondary" onclick="loadMoreCandidates()" style="display: none;">Load More</button>
+          </div>
+        </div>
+
+        <div id="recruitment-meta-view" role="tabpanel" aria-labelledby="recruitment-meta-tab" style="display: none;">
+          <div class="meta-leads-toolbar">
+            <input type="search" id="meta-leads-search" class="form-input" placeholder="Search name, email, phone, or lead ID..." oninput="filterMetaAdsLeads()">
+            <select id="meta-leads-status-filter" class="form-select" onchange="filterMetaAdsLeads()" aria-label="Filter Meta leads by status">
               <option value="all">All Statuses</option>
               <option value="new">New</option>
               <option value="shortlisted">Shortlisted</option>
@@ -556,48 +625,36 @@
               <option value="hired">Hired</option>
               <option value="rejected">Rejected</option>
             </select>
-            <select id="candidates-role-filter" class="form-select" onchange="filterCandidates()" style="width: 170px; padding: 6px 10px;">
-              <option value="all">All Roles</option>
-              <option value="Sales">Sales</option>
-              <option value="Account Manager">Account Manager</option>
-              <option value="Designer">Designer</option>
-              <option value="Developer">Developer</option>
-              <option value="HR">HR</option>
-              <option value="__none__">No role set</option>
-            </select>
-            <button type="button" class="btn-secondary" onclick="loadCandidatesData()">Refresh</button>
+            <button type="button" class="btn-secondary" onclick="loadMetaAdsLeads()">Refresh Meta Leads</button>
           </div>
-        </div>
 
-        <div id="candidates-counts" style="display: flex; gap: 0.5rem; flex-wrap: wrap; margin-bottom: 1rem;"></div>
+          <div id="meta-leads-message" role="status" style="display: none;" class="meta-leads-message"></div>
+          <div id="meta-leads-count" class="meta-leads-count"></div>
 
-        <div id="candidates-message" role="status" style="display: none; padding: 0.6rem 0.85rem; border-radius: 8px; font-size: 0.85rem; margin-bottom: 1rem;"></div>
-
-        <div class="glass-card">
-          <div class="table-container">
-            <table class="custom-table candidates-table">
-              <thead>
-                <tr>
-                  <th>Name</th>
-                  <th>Phone</th>
-                  <th>Role</th>
-                  <th>Skills</th>
-                  <th>Status</th>
-                  <th>CV File</th>
-                  <th>Received (PKT)</th>
-                  <th>Actions</th>
-                </tr>
-              </thead>
-              <tbody id="candidates-table-body">
-                <tr>
-                  <td colspan="8" style="text-align:center; color: var(--text-muted);">Loading candidates...</td>
-                </tr>
-              </tbody>
-            </table>
+          <div class="glass-card">
+            <div class="table-container">
+              <table class="custom-table meta-leads-table">
+                <thead>
+                  <tr>
+                    <th>Applicant</th>
+                    <th>Phone / WhatsApp</th>
+                    <th>Role</th>
+                    <th>Form / Ad</th>
+                    <th>Submitted (PKT)</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody id="meta-leads-table-body">
+                  <tr>
+                    <td colspan="6" style="text-align: center; color: var(--text-muted);">Select Meta Leads to load applicants.</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
           </div>
-        </div>
-        <div style="display: flex; justify-content: center; margin-top: 1rem;">
-          <button id="candidates-load-more" type="button" class="btn-secondary" onclick="loadMoreCandidates()" style="display: none;">Load More</button>
+          <div class="meta-leads-load-more-wrap">
+            <button id="meta-leads-load-more" type="button" class="btn-secondary" onclick="loadMetaAdsLeads(true)" style="display: none;">Load More</button>
+          </div>
         </div>
       </section>
 
