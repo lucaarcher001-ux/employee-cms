@@ -6,3 +6,6 @@ verify_jwt = true
 
 [functions.provision-employee]
 verify_jwt = true
+
+[functions.archive-candidate-cvs]
+verify_jwt = true

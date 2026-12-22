@@ -576,9 +576,18 @@
               </select>
             </div>
             <div style="display: flex; gap: 0.5rem;">
+              <button id="candidates-archive-cvs" type="button" class="btn-secondary" onclick="prepareCandidateCvArchive()">Prepare Old CV ZIP</button>
               <button id="candidates-recover-media" type="button" class="btn-secondary" onclick="recoverCandidateMedia()">Recover Missing CVs</button>
               <button type="button" class="btn-secondary" onclick="loadCandidatesData()">Refresh</button>
             </div>
+          </div>
+
+          <div class="glass-card" style="padding: 0.85rem 1rem; margin-bottom: 1rem;">
+            <div style="font-weight: 600; margin-bottom: 0.25rem;">CV storage archive</div>
+            <div style="font-size: 0.82rem; color: var(--text-muted); margin-bottom: 0.6rem;">
+              Run this about every 15 days. CVs received more than 30 days ago are packaged into dated ZIP files. Upload each ZIP to Google Drive, then confirm below to remove its original files from Supabase. PDFs and images may not shrink much inside a ZIP.
+            </div>
+            <div id="candidate-cv-archive-list" aria-live="polite"></div>
           </div>
 
           <div id="candidates-counts" style="display: flex; gap: 0.5rem; flex-wrap: wrap; margin-bottom: 1rem;"></div>

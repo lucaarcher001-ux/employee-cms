@@ -2889,6 +2889,13 @@ async function loadEmployeeAttendanceTab() {
 const CANDIDATE_STATUSES = ['new', 'shortlisted', 'interview', 'rescheduled', 'hired', 'rejected'];
 const CANDIDATE_ROLES = ['Sales', 'Account Manager', 'Designer', 'Developer', 'HR'];
 const CANDIDATE_BUCKET = 'candidate-cvs';
+const CANDIDATE_CV_MIME_TYPES = [
+  'application/pdf',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+];
 const META_ADS_PAGE_SIZE = 100;
 
 let rawCandidates = []; // Global memory store for instant local search/filtering
@@ -3361,6 +3368,10 @@ async function loadCandidatesData() {
     rawCandidates = await hydrateCandidatesWithLatestCv(candidates);
     filterCandidates();
     updateCandidateLoadMoreButton();
+    loadCandidateCvArchiveBatches().catch(error => {
+      console.error('Could not load pending CV archives:', error);
+      showCandidatesMessage(`Could not load pending CV archives: ${error.message || 'Unknown error'}`, 'error');
+    });
   } catch (err) {
     console.error('Candidates fetch error:', err);
     rawCandidates = [];
@@ -3427,29 +3438,40 @@ function mergeRecentCandidateChats(candidates, recentChats) {
 async function hydrateCandidatesWithLatestCv(candidates) {
   if (!candidates.length) return candidates;
 
-  const { data: messages, error } = await supabaseClient
-    .from('candidate_messages')
-    .select('candidate_id, whatsapp_message_id, media_mime_type, media_file_name, media_storage_path, message_timestamp')
-    .in('candidate_id', candidates.map(candidate => candidate.id))
-    .eq('direction', 'inbound')
-    .in('message_type', ['document', 'image'])
-    .in('media_mime_type', [
-      'application/pdf',
-      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-      'image/jpeg',
-      'image/png',
-      'image/webp',
-    ])
-    .not('media_storage_path', 'is', null)
-    .order('message_timestamp', { ascending: false })
-    .limit(1000);
+  const [messagesResult, statsResult] = await Promise.all([
+    supabaseClient
+      .from('candidate_messages')
+      .select('candidate_id, whatsapp_message_id, media_mime_type, media_file_name, media_storage_path, message_timestamp')
+      .in('candidate_id', candidates.map(candidate => candidate.id))
+      .eq('direction', 'inbound')
+      .in('message_type', ['document', 'image'])
+      .in('media_mime_type', CANDIDATE_CV_MIME_TYPES)
+      .not('media_storage_path', 'is', null)
+      .order('message_timestamp', { ascending: false })
+      .limit(1000),
+    supabaseClient
+      .from('candidate_cv_stats')
+      .select('candidate_id, cv_received_count')
+      .in('candidate_id', candidates.map(candidate => candidate.id)),
+  ]);
+  const { data: messages, error } = messagesResult;
+  const { data: stats, error: statsError } = statsResult;
+
+  if (statsError) {
+    console.error('Could not load candidate CV counts:', statsError);
+    showCandidatesMessage(`Could not load returning-candidate history: ${statsError.message || 'Unknown error'}`, 'error');
+    return candidates;
+  }
 
   if (error) {
     console.error('Could not check chat history for newer CVs:', error);
     showCandidatesMessage(`Could not check recent WhatsApp CVs: ${error.message || 'Unknown error'}`, 'error');
-    return candidates;
   }
 
+  const cvCountByCandidate = new Map((stats || []).map(item => [
+    item.candidate_id,
+    Number(item.cv_received_count) || 0,
+  ]));
   const latestCvByCandidate = new Map();
   for (const message of messages || []) {
     if (!latestCvByCandidate.has(message.candidate_id)) {
@@ -3458,22 +3480,172 @@ async function hydrateCandidatesWithLatestCv(candidates) {
   }
 
   return candidates.map(candidate => {
+    const cvReceivedCount = cvCountByCandidate.get(candidate.id) || 0;
     const latestCv = latestCvByCandidate.get(candidate.id);
+    const withHistory = { ...candidate, cv_received_count: cvReceivedCount };
     if (!latestCv || (
       latestCv.whatsapp_message_id === candidate.whatsapp_message_id &&
       candidate.cv_storage_path
     )) {
-      return candidate;
+      return withHistory;
     }
 
     return {
-      ...candidate,
+      ...withHistory,
       cv_storage_path: latestCv.media_storage_path,
       cv_storage_bucket: 'candidate-chat-media',
       cv_file_name: latestCv.media_file_name || candidate.cv_file_name,
       whatsapp_message_id: latestCv.whatsapp_message_id,
     };
   });
+}
+
+/*
+ * The archive batch is kept in the database until the HR user confirms the
+ * ZIP was uploaded to Drive; downloading alone never deletes the source files.
+ */
+async function candidateCvArchiveRequest(action, batchId) {
+  const { data: { session }, error: sessionError } = await supabaseClient.auth.getSession();
+  if (sessionError) throw sessionError;
+  if (!session) throw new Error('Your session expired. Sign in again to manage CV archives.');
+
+  const response = await fetch(`${SUPABASE_URL}/functions/v1/archive-candidate-cvs`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${session.access_token}`,
+      apikey: SUPABASE_ANON_KEY,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ action, ...(batchId ? { batchId } : {}) }),
+  });
+  const contentType = response.headers.get('content-type') || '';
+  if (!response.ok) {
+    const responseText = await response.text();
+    let errorMessage = responseText || `Archive request failed (${response.status}).`;
+    try {
+      const errorBody = JSON.parse(responseText);
+      if (typeof errorBody.error === 'string') errorMessage = errorBody.error;
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+    }
+    throw new Error(errorMessage);
+  }
+
+  if (contentType.includes('application/zip')) {
+    return {
+      blob: await response.blob(),
+      batchId: response.headers.get('X-Archive-Batch-Id'),
+      moreAvailable: response.headers.get('X-Archive-More') === 'true',
+      fileName: response.headers.get('Content-Disposition')?.match(/filename="([^"]+)"/)?.[1] || 'CV_Archive.zip',
+    };
+  }
+  return response.json();
+}
+
+function downloadCandidateArchive(blob, fileName) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = fileName;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+
+async function prepareCandidateCvArchive() {
+  if (!isRecruitmentUser()) return;
+
+  const button = document.getElementById('candidates-archive-cvs');
+  if (button) {
+    button.disabled = true;
+    button.textContent = 'Preparing ZIP...';
+  }
+
+  try {
+    const result = await candidateCvArchiveRequest('prepare');
+    if (result.blob) {
+      downloadCandidateArchive(result.blob, result.fileName);
+      showCandidatesMessage(
+        `Downloaded ${result.fileName}. Upload it to Google Drive, then confirm its upload below.${result.moreAvailable ? ' More old CVs remain for another ZIP.' : ''}`,
+        'success',
+      );
+      try {
+        await loadCandidateCvArchiveBatches();
+      } catch (error) {
+        console.error('Archive was prepared, but pending archives could not refresh:', error);
+        showCandidatesMessage('ZIP downloaded, but the pending archive list could not refresh. Use Refresh and try again.', 'error');
+      }
+    } else {
+      showCandidatesMessage(result.message || 'No CVs older than 30 days need archiving.', 'success');
+    }
+  } catch (error) {
+    console.error('Could not prepare old CV archive:', error);
+    showCandidatesMessage(`Could not prepare CV archive: ${error.message || 'Unknown error'}`, 'error');
+  } finally {
+    if (button) {
+      button.disabled = false;
+      button.textContent = 'Prepare Old CV ZIP';
+    }
+  }
+}
+
+async function downloadPendingCandidateCvArchive(batchId) {
+  if (!isRecruitmentUser()) return;
+
+  try {
+    const result = await candidateCvArchiveRequest('download', batchId);
+    downloadCandidateArchive(result.blob, result.fileName);
+    showCandidatesMessage(`Downloaded ${result.fileName}. Upload it to Google Drive before confirming deletion.`, 'success');
+  } catch (error) {
+    console.error('Could not download pending CV archive:', error);
+    showCandidatesMessage(`Could not download pending CV archive: ${error.message || 'Unknown error'}`, 'error');
+  }
+}
+
+async function confirmCandidateCvArchive(batchId) {
+  if (!isRecruitmentUser()) return;
+  if (!window.confirm('Confirm that this ZIP is safely uploaded to Google Drive. Its original CV files will then be deleted from Supabase Storage.')) return;
+
+  try {
+    const result = await candidateCvArchiveRequest('confirm', batchId);
+    showCandidatesMessage(`Removed ${result.removed} archived CV files from Supabase. Applicant history remains in the CMS.`, 'success');
+    await loadCandidatesData();
+  } catch (error) {
+    console.error('Could not remove archived CV files:', error);
+    showCandidatesMessage(`Could not remove archived CV files: ${error.message || 'Unknown error'}`, 'error');
+  }
+}
+
+async function loadCandidateCvArchiveBatches() {
+  if (!isRecruitmentUser()) return;
+  const container = document.getElementById('candidate-cv-archive-list');
+  if (!container) return;
+
+  const result = await candidateCvArchiveRequest('list');
+  renderCandidateCvArchiveBatches(result.batches || []);
+}
+
+function renderCandidateCvArchiveBatches(batches) {
+  const container = document.getElementById('candidate-cv-archive-list');
+  if (!container) return;
+  if (!batches.length) {
+    container.innerHTML = '<div style="font-size: 0.8rem; color: var(--text-muted);">No archives are waiting for Drive upload.</div>';
+    return;
+  }
+
+  container.innerHTML = batches.map(batch => `
+    <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; flex-wrap: wrap; border-top: 1px solid var(--border-color, #e2e8f0); padding-top: 0.6rem; margin-top: 0.6rem;">
+      <div>
+        <strong>${escapeHtml(batch.zip_file_name)}</strong>
+        <div style="font-size: 0.75rem; color: var(--text-muted);">${Number(batch.item_count) || 0} CVs · Prepared ${escapeHtml(formatCandidateDate(batch.created_at))}</div>
+      </div>
+      <div style="display: flex; gap: 0.4rem;">
+        <button type="button" class="btn-secondary" onclick="downloadPendingCandidateCvArchive('${escapeHtml(batch.id)}')">Download again</button>
+        <button type="button" class="btn-secondary" onclick="confirmCandidateCvArchive('${escapeHtml(batch.id)}')">Uploaded to Drive — remove originals</button>
+      </div>
+    </div>
+  `).join('');
 }
 
 async function refreshCandidatesData() {
@@ -3765,6 +3937,9 @@ function updateCandidateRow(candidate) {
 
 function createCandidateRow(c) {
     const cleanName = escapeHtml(c.full_name || 'Unnamed');
+    const returnerBadge = Number(c.cv_received_count) > 1
+      ? '<span style="display: inline-block; margin-left: 0.35rem; padding: 0.1rem 0.45rem; border-radius: 999px; background: #dbeafe; color: #1d4ed8; font-size: 0.65rem; font-weight: 700; vertical-align: middle;">RETURNING</span>'
+      : '';
     const cleanPhone = escapeHtml(String(c.phone_number || '--'));
     const skillsText = (c.primary_skills || '').trim();
     const skillsPending = !skillsText || skillsText.toLowerCase() === 'pending review';
@@ -3785,7 +3960,7 @@ function createCandidateRow(c) {
     const row = document.createElement('tr');
     row.dataset.candidateId = String(c.id);
     row.innerHTML = `
-      <td><strong>${cleanName}</strong>${c.email ? `<div style="font-size: 0.75rem; color: #64748b; word-break: break-all;">${escapeHtml(c.email)}</div>` : ''}${c.last_message_preview ? `<div class="candidate-last-message" style="font-size: 0.75rem; color: #64748b; margin-top: 0.2rem;">${escapeHtml(c.last_message_preview)}</div>` : ''}</td>
+      <td><strong>${cleanName}</strong>${returnerBadge}${c.email ? `<div style="font-size: 0.75rem; color: #64748b; word-break: break-all;">${escapeHtml(c.email)}</div>` : ''}${c.last_message_preview ? `<div class="candidate-last-message" style="font-size: 0.75rem; color: #64748b; margin-top: 0.2rem;">${escapeHtml(c.last_message_preview)}</div>` : ''}</td>
       <td>${cleanPhone}${cvPhoneLine}</td>
       <td>
         <select class="form-select candidate-role-select" aria-label="Role for ${cleanName}" onchange="updateCandidateRole('${c.id}', this)">
@@ -3836,6 +4011,20 @@ async function updateCandidateMessagePreview(message) {
   if (!candidate.last_message_timestamp || Date.parse(messageTimestamp) >= Date.parse(candidate.last_message_timestamp)) {
     candidate.last_message_preview = message.text_body || message.caption || message.message_type || 'New WhatsApp message';
     candidate.last_message_timestamp = messageTimestamp;
+  }
+  if (
+    message.direction === 'inbound' &&
+    ['document', 'image'].includes(message.message_type) &&
+    message.media_id &&
+    CANDIDATE_CV_MIME_TYPES.includes(message.media_mime_type)
+  ) {
+    const { data: stats, error } = await supabaseClient
+      .from('candidate_cv_stats')
+      .select('cv_received_count')
+      .eq('candidate_id', candidate.id)
+      .maybeSingle();
+    if (error) throw error;
+    candidate.cv_received_count = Number(stats?.cv_received_count) || 0;
   }
   updateCandidateRow(candidate);
 }
@@ -4006,6 +4195,8 @@ function candidateMessageContent(message, signedUrl) {
     parts.push(`<a href="${escapeHtml(signedUrl)}" target="_blank" rel="noopener noreferrer"><img class="candidate-chat-image" src="${escapeHtml(signedUrl)}" alt="${escapeHtml(message.media_file_name || 'WhatsApp image')}"></a>`);
   } else if (signedUrl) {
     parts.push(`<a class="candidate-chat-attachment" href="${escapeHtml(signedUrl)}" target="_blank" rel="noopener noreferrer">Download ${escapeHtml(message.media_file_name || message.message_type || 'attachment')}</a>`);
+  } else if (message.cv_archived_at) {
+    parts.push('<div class="candidate-chat-media-unavailable">CV is in a downloaded archive.</div>');
   } else if (message.media_id) {
     parts.push('<div class="candidate-chat-media-unavailable">Attachment could not be downloaded.</div>');
   }
@@ -4023,11 +4214,11 @@ async function createCandidateChatBubble(message) {
     ...(message.media_storage_path
       ? [{ bucket: 'candidate-chat-media', path: message.media_storage_path }]
       : []),
-    ...(message.media_storage_path
+    ...(!message.cv_archived_at && message.media_storage_path
       ? [{ bucket: CANDIDATE_BUCKET, path: message.media_storage_path }]
       : []),
-    ...(cvPath ? [{ bucket: CANDIDATE_BUCKET, path: cvPath }] : []),
-    ...(chatPath ? [{ bucket: 'candidate-chat-media', path: chatPath }] : []),
+    ...(!message.cv_archived_at && cvPath ? [{ bucket: CANDIDATE_BUCKET, path: cvPath }] : []),
+    ...(!message.cv_archived_at && chatPath ? [{ bucket: 'candidate-chat-media', path: chatPath }] : []),
   ];
   let lastError = null;
 
@@ -4114,7 +4305,7 @@ async function syncCandidateChatMessagesSinceLatest(candidateId) {
   while (candidateId === candidateChatId) {
     let query = supabaseClient
       .from('candidate_messages')
-      .select('id, candidate_id, whatsapp_message_id, direction, message_type, text_body, caption, media_id, media_mime_type, media_file_name, media_storage_path, delivery_status, message_timestamp')
+      .select('id, candidate_id, whatsapp_message_id, direction, message_type, text_body, caption, media_id, media_mime_type, media_file_name, media_storage_path, cv_archived_at, delivery_status, message_timestamp')
       .eq('candidate_id', candidateId)
       .order('message_timestamp', { ascending: true })
       .order('id', { ascending: true })
@@ -4151,7 +4342,7 @@ async function loadOlderCandidateChat() {
   try {
     const { data: messages, error } = await supabaseClient
       .from('candidate_messages')
-      .select('id, candidate_id, whatsapp_message_id, direction, message_type, text_body, caption, media_id, media_mime_type, media_file_name, media_storage_path, delivery_status, message_timestamp')
+      .select('id, candidate_id, whatsapp_message_id, direction, message_type, text_body, caption, media_id, media_mime_type, media_file_name, media_storage_path, cv_archived_at, delivery_status, message_timestamp')
       .eq('candidate_id', candidateId)
       .or(`message_timestamp.lt.${cursor.message_timestamp},and(message_timestamp.eq.${cursor.message_timestamp},id.lt.${cursor.id})`)
       .order('message_timestamp', { ascending: false })
@@ -4200,7 +4391,7 @@ async function loadCandidateChat() {
   try {
     const { data: newestFirst, error } = await supabaseClient
       .from('candidate_messages')
-      .select('id, candidate_id, whatsapp_message_id, direction, message_type, text_body, caption, media_id, media_mime_type, media_file_name, media_storage_path, delivery_status, message_timestamp')
+      .select('id, candidate_id, whatsapp_message_id, direction, message_type, text_body, caption, media_id, media_mime_type, media_file_name, media_storage_path, cv_archived_at, delivery_status, message_timestamp')
       .eq('candidate_id', candidateId)
       .order('message_timestamp', { ascending: false })
       .order('id', { ascending: false })
